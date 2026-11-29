@@ -29,10 +29,67 @@ public final class BytecodeJIT {
     private static final boolean TCO = !"false".equals(System.getProperty("cljl.jit.tco"));
     private static final int TCO_NEST_DEPTH = Integer.getInteger("cljl.jit.tco.nest", 5);
     private static final AtomicInteger CLASS_ID = new AtomicInteger(0);
+    private static final AtomicInteger COMPILE_COUNT = new AtomicInteger(0);
     private static final ConcurrentHashMap<String, Object[]> PENDING_CONSTS = new ConcurrentHashMap<>();
+
+    public static int getCompileCount() {
+        return COMPILE_COUNT.get();
+    }
 
     public static Object[] takePendingConsts(String key) {
         return PENDING_CONSTS.remove(key);
+    }
+
+    // AOT <clinit> constant reconstruction helpers
+    public static Var aotVar(String ns, String name) {
+        RT.ensureInit();
+        StdLib.ensureLoaded(ns);
+        return Namespace.findOrCreate(ns).intern(Symbol.intern(name));
+    }
+
+    public static Keyword aotKeyword(String ns, String name) {
+        return Keyword.intern(ns, name);
+    }
+
+    public static Symbol aotSymbol(String ns, String name) {
+        return Symbol.intern(ns, name);
+    }
+
+    public static Class<?> aotClass(String name) {
+        try {
+            return RT.classForName(name);
+        } catch (ClassNotFoundException e) {
+            throw RT.sneakyThrow(e);
+        }
+    }
+
+    public static Object aotRead(String printed) {
+        RT.ensureInit();
+        return Reader.readString(printed);
+    }
+
+    public static Object aotCaseMap(String ednEntries, int mode) {
+        RT.ensureInit();
+        PersistentVector vec = (PersistentVector) Reader.readString(ednEntries);
+        if (mode == 0) {
+            Map<RT.EquivKey, Integer> m = new HashMap<>();
+            for (int i = 0; i + 1 < vec.count(); i += 2) {
+                m.put(new RT.EquivKey(vec.nth(i)), (int) Numbers.toLong(vec.nth(i + 1)));
+            }
+            return m;
+        }
+        if (mode == 1) {
+            IdentityHashMap<Object, Integer> m = new IdentityHashMap<>();
+            for (int i = 0; i + 1 < vec.count(); i += 2) {
+                m.put(vec.nth(i), (int) Numbers.toLong(vec.nth(i + 1)));
+            }
+            return m;
+        }
+        Map<Object, Integer> m = new HashMap<>();
+        for (int i = 0; i + 1 < vec.count(); i += 2) {
+            m.put(vec.nth(i), (int) Numbers.toLong(vec.nth(i + 1)));
+        }
+        return m;
     }
 
     // JVM Opcodes
@@ -400,6 +457,7 @@ public final class BytecodeJIT {
     public static Fn compile(CompiledFn cf) {
         if (!canCompile(cf)) return null;
         try {
+            COMPILE_COUNT.incrementAndGet();
             int id = CLASS_ID.incrementAndGet();
             String fnBase = sanitizeClassName(cf.getName());
             String internalName = "cljl/jit/" + fnBase + "$" + id;
@@ -433,6 +491,108 @@ public final class BytecodeJIT {
         }
     }
 
+    public static CompiledFn extractCompiledFn(Object fnObj) {
+        if (fnObj instanceof CompiledFn cf) return cf;
+        if (fnObj instanceof Fn.NamedFn) {
+            try {
+                Field f = fnObj.getClass().getDeclaredField("outerFn__");
+                f.setAccessible(true);
+                Object outer = f.get(fnObj);
+                if (outer instanceof CompiledFn cf) return cf;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * Ahead-of-time compiles a stateless CompiledFn into standalone JVM bytecode with a
+     * self-initializing <clinit> and public no-arg constructor, suitable for writing to a .class file.
+     * Returns null if any referenced constant cannot be reconstructed in AOT <clinit>.
+     */
+    public static byte[] compileAot(CompiledFn cf, String internalName, String displayName) {
+        if (cf == null || cf.getCaptured() != null || !canCompile(cf)) return null;
+        try {
+            String sf = cf.getSourceFile();
+            String sourceFile = (sf != null && !sf.isEmpty() && !"NO_SOURCE_FILE".equals(sf))
+                    ? sf
+                    : (displayName + ".clj");
+            ClassEmitter ce = new ClassEmitter(internalName, sourceFile, true, displayName);
+            emitMethods(ce, cf);
+            for (Object c : ce.constObjects) {
+                if (!isAotConstSerializable(c)) return null;
+            }
+            return ce.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static boolean isAotReadableData(Object o) {
+        if (o == null || o instanceof String || o instanceof Long || o instanceof Double
+                || o instanceof Integer || o instanceof Short || o instanceof Byte
+                || o instanceof Float || o instanceof Boolean || o instanceof Character
+                || o instanceof Keyword || o instanceof Symbol || o instanceof BigInt
+                || o instanceof java.math.BigDecimal || o instanceof Ratio
+                || o instanceof java.util.UUID) {
+            return true;
+        }
+        if (o instanceof PersistentVector pv) {
+            if (pv.meta() != null) return false;
+            for (int i = 0; i < pv.count(); i++) {
+                if (!isAotReadableData(pv.nth(i))) return false;
+            }
+            return true;
+        }
+        if (o instanceof PersistentHashSet ps) {
+            if (ps.meta() != null) return false;
+            for (ISeq s = ps.seq(); s != null; s = s.next()) {
+                if (!isAotReadableData(s.first())) return false;
+            }
+            return true;
+        }
+        if (o instanceof PersistentHashMap || o instanceof PersistentArrayMap) {
+            if (o instanceof IMeta im && im.meta() != null) return false;
+            for (ISeq s = RT.seq(o); s != null; s = s.next()) {
+                Map.Entry<?, ?> me = (Map.Entry<?, ?>) s.first();
+                if (!isAotReadableData(me.getKey()) || !isAotReadableData(me.getValue())) return false;
+            }
+            return true;
+        }
+        if (o instanceof PersistentList pl) {
+            if (pl.meta() != null) return false;
+            for (ISeq s = pl.seq(); s != null; s = s.next()) {
+                if (!isAotReadableData(s.first())) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    static boolean isAotConstSerializable(Object o) {
+        if (o == null || o instanceof Var || o instanceof Keyword || o instanceof Symbol
+                || o instanceof String || o instanceof Long || o instanceof Double
+                || o instanceof Integer || o instanceof Boolean || o instanceof Character
+                || o instanceof Class<?> || o instanceof java.util.regex.Pattern
+                || o instanceof PureMemo.Table1 || o instanceof PureMemo.Table2
+                || o instanceof PureMemo.Table3 || o instanceof PureMemo.TableLongToObj
+                || o instanceof PureMemo.TableObj1) {
+            return true;
+        }
+        if (o instanceof IdentityHashMap<?, ?> || o instanceof HashMap<?, ?>) {
+            Map<?, ?> m = (Map<?, ?>) o;
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                Object k = e.getKey();
+                Object actualK = (k instanceof RT.EquivKey ek) ? ek.val : k;
+                if (!isAotReadableData(actualK) || !(e.getValue() instanceof Integer)) return false;
+            }
+            return true;
+        }
+        if (isAotReadableData(o)) {
+            return RT.printString(o, true).length() <= 60000;
+        }
+        return false;
+    }
+
     // Helper methods called from generated bytecode
     public static RuntimeException throwObj(Object ex) {
         if (ex instanceof Throwable t) throw RT.sneakyThrow(t);
@@ -450,7 +610,7 @@ public final class BytecodeJIT {
     }
 
     public static boolean isOwnerFn(Object cur, Object jitSelf, Object outerFn) {
-        return cur == jitSelf || cur == outerFn;
+        return cur != null && (cur == jitSelf || cur == outerFn);
     }
 
     public static int caseLookup(Object val, Map<RT.EquivKey, Integer> table) {
@@ -2356,9 +2516,18 @@ public final class BytecodeJIT {
         final int sourceFileUtfIdx;
         final int lineNumberTableAttrNameIdx;
 
+        final boolean aotMode;
+        final String fnDisplayName;
+
         ClassEmitter(String className, String sourceFile) {
+            this(className, sourceFile, false, null);
+        }
+
+        ClassEmitter(String className, String sourceFile, boolean aotMode, String fnDisplayName) {
             this.className = className;
             this.sourceFile = sourceFile;
+            this.aotMode = aotMode;
+            this.fnDisplayName = fnDisplayName != null ? fnDisplayName : className;
             this.thisClassIdx = cp.addClass(className);
             this.superClassIdx = cp.addClass("cljl/Fn$NamedFn");
             this.codeAttrNameIdx = cp.addUtf8("Code");
@@ -2370,6 +2539,7 @@ public final class BytecodeJIT {
             cp.addFieldref(className, "outerFn__", "Lcljl/Compiler$CompiledFn;");
 
             emitConstructor();
+            if (aotMode) emitAotNoArgConstructor();
             emitGetName();
         }
 
@@ -2417,9 +2587,118 @@ public final class BytecodeJIT {
             cg.finish();
         }
 
+        private void emitAotNoArgConstructor() {
+            CodeGen cg = beginMethod("<init>", "()V", 1);
+            cg.aload(0);
+            cg.ldcString(fnDisplayName);
+            cg.invokespecial("cljl/Fn$NamedFn", "<init>", "(Ljava/lang/String;)V", 2, 0);
+            cg.aload(0);
+            cg.aconstNull();
+            cg.putfield(className, "captured", "[[Ljava/lang/Object;");
+            cg.aload(0);
+            cg.ldcString(fnDisplayName);
+            cg.putfield(className, "name__", "Ljava/lang/String;");
+            cg.aload(0);
+            cg.aconstNull();
+            cg.putfield(className, "outerFn__", "Lcljl/Compiler$CompiledFn;");
+            cg.vreturn();
+            cg.finish();
+        }
+
+        private void emitAotConstPush(CodeGen cg, Object obj) {
+            if (obj == null) {
+                cg.aconstNull();
+            } else if (obj instanceof Var v) {
+                cg.ldcString(v.ns.name.name);
+                cg.ldcString(v.sym.name);
+                cg.invokestatic("cljl/BytecodeJIT", "aotVar", "(Ljava/lang/String;Ljava/lang/String;)Lcljl/Var;", 2, 1);
+            } else if (obj instanceof Keyword kw) {
+                if (kw.getNamespace() == null) cg.aconstNull(); else cg.ldcString(kw.getNamespace());
+                cg.ldcString(kw.getName());
+                cg.invokestatic("cljl/BytecodeJIT", "aotKeyword", "(Ljava/lang/String;Ljava/lang/String;)Lcljl/Keyword;", 2, 1);
+            } else if (obj instanceof Symbol sym) {
+                if (sym.ns == null) cg.aconstNull(); else cg.ldcString(sym.ns);
+                cg.ldcString(sym.name);
+                cg.invokestatic("cljl/BytecodeJIT", "aotSymbol", "(Ljava/lang/String;Ljava/lang/String;)Lcljl/Symbol;", 2, 1);
+            } else if (obj instanceof String s) {
+                cg.ldcString(s);
+            } else if (obj instanceof Long l) {
+                cg.ldcLong(l);
+                cg.invokestatic("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", 2, 1);
+            } else if (obj instanceof Double d) {
+                cg.ldcDouble(d);
+                cg.invokestatic("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", 2, 1);
+            } else if (obj instanceof Integer iv) {
+                cg.iconst(iv);
+                cg.invokestatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", 1, 1);
+            } else if (obj instanceof Boolean b) {
+                cg.getstatic("java/lang/Boolean", b ? "TRUE" : "FALSE", "Ljava/lang/Boolean;", 1);
+            } else if (obj instanceof Character ch) {
+                cg.iconst(ch);
+                cg.invokestatic("java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", 1, 1);
+            } else if (obj instanceof Class<?> c) {
+                cg.ldcString(c.getName());
+                cg.invokestatic("cljl/BytecodeJIT", "aotClass", "(Ljava/lang/String;)Ljava/lang/Class;", 1, 1);
+            } else if (obj instanceof java.util.regex.Pattern p) {
+                cg.ldcString(p.pattern());
+                cg.iconst(p.flags());
+                cg.invokestatic("java/util/regex/Pattern", "compile", "(Ljava/lang/String;I)Ljava/util/regex/Pattern;", 2, 1);
+            } else if (obj instanceof PureMemo.Table1) {
+                cg.newInst("cljl/PureMemo$Table1");
+                cg.dup();
+                cg.invokespecial("cljl/PureMemo$Table1", "<init>", "()V", 1, 0);
+            } else if (obj instanceof PureMemo.Table2) {
+                cg.newInst("cljl/PureMemo$Table2");
+                cg.dup();
+                cg.invokespecial("cljl/PureMemo$Table2", "<init>", "()V", 1, 0);
+            } else if (obj instanceof PureMemo.Table3) {
+                cg.newInst("cljl/PureMemo$Table3");
+                cg.dup();
+                cg.invokespecial("cljl/PureMemo$Table3", "<init>", "()V", 1, 0);
+            } else if (obj instanceof PureMemo.TableLongToObj) {
+                cg.newInst("cljl/PureMemo$TableLongToObj");
+                cg.dup();
+                cg.invokespecial("cljl/PureMemo$TableLongToObj", "<init>", "()V", 1, 0);
+            } else if (obj instanceof PureMemo.TableObj1) {
+                cg.newInst("cljl/PureMemo$TableObj1");
+                cg.dup();
+                cg.invokespecial("cljl/PureMemo$TableObj1", "<init>", "()V", 1, 0);
+            } else if (obj instanceof IdentityHashMap<?, ?> || obj instanceof HashMap<?, ?>) {
+                Map<?, ?> m = (Map<?, ?>) obj;
+                int mode = (obj instanceof IdentityHashMap<?, ?>) ? 1 : 2;
+                List<Object> flat = new ArrayList<>(m.size() * 2);
+                for (Map.Entry<?, ?> e : m.entrySet()) {
+                    Object k = e.getKey();
+                    if (k instanceof RT.EquivKey ek) {
+                        mode = 0;
+                        flat.add(ek.val);
+                    } else {
+                        flat.add(k);
+                    }
+                    flat.add(e.getValue());
+                }
+                cg.ldcString(RT.printString(PersistentVector.create(flat), true));
+                cg.iconst(mode);
+                cg.invokestatic("cljl/BytecodeJIT", "aotCaseMap", "(Ljava/lang/String;I)Ljava/lang/Object;", 2, 1);
+            } else {
+                cg.ldcString(RT.printString(obj, true));
+                cg.invokestatic("cljl/BytecodeJIT", "aotRead", "(Ljava/lang/String;)Ljava/lang/Object;", 1, 1);
+            }
+        }
+
         private void emitClinitForConsts() {
             int n = constObjects.size();
             if (n == 0) return;
+            if (aotMode) {
+                CodeGen cg = new CodeGen(this, 0x0008, "<clinit>", "()V", 0);
+                for (int i = 0; i < n; i++) {
+                    emitAotConstPush(cg, constObjects.get(i));
+                    cg.putstatic(className, "const__" + i, "Ljava/lang/Object;", 1);
+                }
+                cg.vreturn();
+                cg.finish();
+                return;
+            }
             CodeGen cg = new CodeGen(this, 0x0008, "<clinit>", "()V", 1);
             cg.ldcString(className);
             cg.invokestatic("cljl/BytecodeJIT", "takePendingConsts", "(Ljava/lang/String;)[Ljava/lang/Object;", 1, 1);

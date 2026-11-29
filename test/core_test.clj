@@ -3882,6 +3882,115 @@
       (is (= {} (ex-data ex)))
       (is (= "Missing required socket server property :name" (.getMessage ex))))))
 
+(deftest track-3-2-true-aot-fn-compilation-test
+  (testing "True AOT fn .class emission and source-free loading with zero runtime JIT compilation"
+    (let [tmp (.toFile (java.nio.file.Files/createTempDirectory "cljl-t32-aot" (into-array java.nio.file.attribute.FileAttribute [])))
+          src-dir (java.io.File. tmp "src")
+          cls-dir (java.io.File. tmp "classes")
+          ns-dir (java.io.File. src-dir "t32aot")
+          src-file (java.io.File. ns-dir "math_ns.clj")]
+      (.mkdirs ns-dir)
+      (.mkdirs cls-dir)
+      (spit src-file
+            "(ns t32aot.math-ns)
+             (defrecord Pair [a b])
+             (defn- helper-sum [x y] (+ x y))
+             (defn fib
+               \"AOT fibonacci\"
+               [n]
+               (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+             (defn call-fib [n] (fib n))
+             (defn add-prim ^long [^long a ^long b] (+ a b))
+             (defn multi
+               ([x] x)
+               ([x y] (+ x y))
+               ([x y & more] (reduce + (+ x y) more)))
+             (defn classify [k]
+               (case k
+                 :alpha 1
+                 :beta 2
+                 gamma 3
+                 :other))
+             (defn regex-match? [s] (boolean (re-matches #\"[a-z]+\\d+\" s)))
+             (defn use-helper [x y] (helper-sum x y))
+             (defn pair? [x] (instance? Pair x))
+             (defn make-pair [a b] (->Pair a b))
+             (def counter (let [c (atom 0)] (fn [] (swap! c inc))))
+             (defmacro double-it [x] `(* 2 ~x))")
+      (try
+        (let [jar (str (.getAbsolutePath (java.io.File. "build/cljl.jar")))
+              run-proc (fn [cmd]
+                         (let [pb (ProcessBuilder. ^java.util.List cmd)
+                               _ (.redirectErrorStream pb true)
+                               p (.start pb)
+                               out (slurp (.getInputStream p))
+                               code (.waitFor p)]
+                           {:exit code :out (.trim out)}))
+              ;; 1. Compile namespace with *compile-path* -> classes/
+              c-res (run-proc ["java" "-jar" jar "-Scp" (str (.getAbsolutePath src-dir) ":" (.getAbsolutePath cls-dir))
+                               "-e" (str "(binding [*compile-path* " (pr-str (.getAbsolutePath cls-dir)) "] (compile 't32aot.math-ns))")])]
+          (is (= 0 (:exit c-res)) (:out c-res))
+          ;; Verify __init.class AND individual AOT fn .class files were emitted
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns__init.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$fib.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$add_prim.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$multi.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$classify.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$regex_match_QMARK_.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$helper_sum.class")))
+          (is (.exists (java.io.File. cls-dir "t32aot/math_ns$pair_QMARK_.class")))
+          ;; Stateful closure & macro should NOT emit broken standalone AOT classes
+          (is (not (.exists (java.io.File. cls-dir "t32aot/math_ns$counter.class"))))
+          (is (not (.exists (java.io.File. cls-dir "t32aot/math_ns$double_it.class"))))
+          ;; 2. Delete original .clj source completely!
+          (.delete src-file)
+          (is (not (.exists src-file)))
+          ;; 3. Load in a fresh JVM under strict JIT (-Dcljl.jit.threshold=0) with ONLY classes/ on classpath
+          (let [verify-expr
+                "(def __before (cljl.BytecodeJIT/getCompileCount))
+                 (require '[t32aot.math-ns :as m])
+                 (let [r-fib (m/fib 20)
+                       r-prim (m/add-prim 17 25)
+                       r-m1 (m/multi 5)
+                       r-m2 (m/multi 5 6)
+                       r-mv (m/multi 1 2 3 4)
+                       r-c1 (m/classify :alpha)
+                       r-c2 (m/classify 'gamma)
+                       r-c3 (m/classify :nope)
+                       r-re [(m/regex-match? \"abc123\") (m/regex-match? \"NOPE\")]
+                       r-h (m/use-helper 10 32)
+                       p (m/make-pair 3 4)
+                       r-p [(m/pair? p) (m/pair? 42) (:a p) (:b p)]
+                       after (cljl.BytecodeJIT/getCompileCount)
+                       r-redef (with-redefs [m/fib (constantly 99)] (m/call-fib 10))
+                       r-fib2 (m/fib 20)
+                       r-cnt [(m/counter) (m/counter)]
+                       r-mac (m/double-it 21)]
+                   (prn {:jit-delta (- after __before)
+                         :fib-cls (.getName (class m/fib))
+                         :prim-cls (.getName (class m/add-prim))
+                         :re-cls (.getName (class m/regex-match?))
+                         :prim-ifn (instance? clojure.lang.IFn$LLL m/add-prim)
+                         :doc (:doc (meta #'m/fib))
+                         :results [r-fib r-prim r-m1 r-m2 r-mv r-c1 r-c2 r-c3 r-re r-h r-p r-redef r-fib2 r-cnt r-mac]}))"
+                r-res (run-proc ["java" "-Dcljl.jit.threshold=0" "-jar" jar "-Scp" (.getAbsolutePath cls-dir)
+                                 "-e" verify-expr])]
+            (is (= 0 (:exit r-res)) (:out r-res))
+            (when (= 0 (:exit r-res))
+              (let [lines (clojure.string/split-lines (:out r-res))
+                    res (read-string (last lines))]
+                ;; Zero runtime BytecodeJIT compilations for all AOT-compiled functions!
+                (is (= 0 (:jit-delta res)) (str "Expected 0 runtime JIT compilations, got: " res))
+                (is (= "t32aot.math_ns$fib" (:fib-cls res)))
+                (is (= "t32aot.math_ns$add_prim" (:prim-cls res)))
+                (is (= "t32aot.math_ns$regex_match_QMARK_" (:re-cls res)))
+                (is (true? (:prim-ifn res)))
+                (is (= "AOT fibonacci" (:doc res)))
+                (is (= [6765 42 5 11 10 1 3 :other [true false] 42 [true false 3 4] 99 6765 [1 2] 42]
+                       (:results res)))))))
+        (finally
+          (doseq [f (reverse (file-seq tmp))] (.delete f)))))))
+
 (def summary (run-tests))
 (when (or (pos? (:fail summary)) (pos? (:error summary)))
   (System/exit 1))

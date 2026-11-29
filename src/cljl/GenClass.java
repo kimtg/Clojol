@@ -50,16 +50,64 @@ public final class GenClass {
         return libSym;
     }
 
+    private static final ThreadLocal<Map<String, Class<?>>> AOT_PRECOMPILED_FNS = new ThreadLocal<>();
+
+    public static boolean hasAotFn(String nsName, String varName) {
+        Map<String, Class<?>> m = AOT_PRECOMPILED_FNS.get();
+        return m != null && m.containsKey(nsName + "/" + varName);
+    }
+
+    public static Fn takeAotFn(String nsName, String varName) {
+        Map<String, Class<?>> m = AOT_PRECOMPILED_FNS.get();
+        if (m == null) return null;
+        Class<?> fnCls = m.remove(nsName + "/" + varName);
+        if (fnCls == null) return null;
+        try {
+            Object inst = fnCls.getDeclaredConstructor().newInstance();
+            return (inst instanceof Fn fnObj) ? fnObj : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /**
-     * Emits `<munged_ns>__init.class` into *compile-path* when *compile-files* is true.
-     * The generated class exposes `public static void load()` and a `<clinit>` that invokes `load()`,
-     * matching Clojure's AOT namespace initialization contract so namespaces load cleanly without .clj sources.
+     * Emits `<munged_ns>__init.class` plus true AOT `<munged_ns>$<munged_fn>.class` files for
+     * top-level stateless namespace functions into *compile-path* when *compile-files* is true.
+     * The generated __init class exposes `public static void load()` and a `<clinit>` that invokes `load()`,
+     * matching Clojure's AOT namespace initialization contract so namespaces load cleanly without .clj sources
+     * and without runtime BytecodeJIT compilation for AOT-compiled functions.
      */
     public static void emitNamespaceInitClass(String nsName, String sourceName, String sourceText) {
         if (!RT.truthy(RT.COMPILE_FILES.deref())) return;
         if (nsName == null || nsName.isEmpty()) return;
-        String binaryName = mungeClassName(nsName) + "__init";
+        String mungedNs = mungeClassName(nsName);
+        String binaryName = mungedNs + "__init";
         String internalName = binaryName.replace('.', '/');
+
+        // Emit standalone AOT .class files for top-level stateless CompiledFn vars in this namespace
+        List<String> aotVarNames = new ArrayList<>();
+        List<String> aotClassNames = new ArrayList<>();
+        Set<String> usedClassNames = new HashSet<>();
+        Namespace ns = Namespace.find(nsName);
+        if (ns != null) {
+            List<Map.Entry<Symbol, Object>> entries = new ArrayList<>(ns.getMappings().entrySet());
+            entries.sort(Comparator.comparing(e -> e.getKey().name));
+            for (Map.Entry<Symbol, Object> entry : entries) {
+                if (!(entry.getValue() instanceof Var v)) continue;
+                if (v.ns != ns || v.isMacro() || !v.hasRoot()) continue;
+                Compiler.CompiledFn cf = BytecodeJIT.extractCompiledFn(v.getRawRoot());
+                if (cf == null || cf.getCaptured() != null) continue;
+                String fnBinaryName = mungedNs + "$" + Compiler.munge(v.sym.name);
+                if (!usedClassNames.add(fnBinaryName)) continue;
+                String fnInternalName = fnBinaryName.replace('.', '/');
+                byte[] fnBytes = BytecodeJIT.compileAot(cf, fnInternalName, nsName + "/" + v.sym.name);
+                if (fnBytes != null) {
+                    writeClassFileIfCompiling(fnBinaryName, fnBytes);
+                    aotVarNames.add(v.sym.name);
+                    aotClassNames.add(fnBinaryName);
+                }
+            }
+        }
 
         // Compress source text with GZIP and Base64-encode into <= 28KB chunks (well below 65535 UTF-8 limit)
         byte[] gzipped;
@@ -82,16 +130,31 @@ public final class GenClass {
         }
 
         GenClassWriter cw = new GenClassWriter(internalName, "java/lang/Object", new String[0]);
-        cw.emitNamespaceInitMethods(nsName, sourceName != null ? sourceName : (internalName + ".clj"), chunks);
+        cw.emitNamespaceInitMethods(
+                nsName,
+                sourceName != null ? sourceName : (internalName + ".clj"),
+                chunks,
+                aotVarNames.toArray(new String[0]),
+                aotClassNames.toArray(new String[0]));
         byte[] bytes = cw.toByteArray();
         writeClassFileIfCompiling(binaryName, bytes);
     }
 
     /**
-     * Runtime entrypoint invoked by `<munged_ns>__init.load()` to initialize an AOT-compiled namespace
-     * without requiring original `.clj` source files on the classpath.
+     * Backwards-compatible 3-arg runtime entrypoint for AOT `__init` classes without precompiled fn bindings.
      */
     public static void loadCompiledNamespace(String nsName, String sourceName, String[] base64GzipChunks) {
+        loadCompiledNamespace(nsName, sourceName, base64GzipChunks, new String[0], new String[0]);
+    }
+
+    /**
+     * Runtime entrypoint invoked by `<munged_ns>__init.load()` to initialize an AOT-compiled namespace
+     * without requiring original `.clj` source files on the classpath, instantiating and binding
+     * precompiled AOT fn `.class` files directly without invoking BytecodeJIT at runtime.
+     */
+    public static void loadCompiledNamespace(
+            String nsName, String sourceName, String[] base64GzipChunks,
+            String[] aotVarNames, String[] aotClassNames) {
         RT.ensureInit();
         if (Core.isLibLoaded(nsName) && Namespace.find(nsName) != null) return;
         if (Core.isLibLoading(nsName)) return;
@@ -108,7 +171,53 @@ public final class GenClass {
             throw RT.sneakyThrow(e);
         }
 
+        // Resolve AOT-compiled fn classes without running <clinit> yet (instantiated at def time after ns/require/defrecord)
+        Map<String, Class<?>> precompiled = new HashMap<>();
+        if (aotVarNames != null && aotClassNames != null) {
+            ClassLoader callerLoader = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                    .walk(frames -> frames
+                            .map(StackWalker.StackFrame::getDeclaringClass)
+                            .filter(c -> c != GenClass.class)
+                            .map(Class::getClassLoader)
+                            .filter(Objects::nonNull)
+                            .findFirst()
+                            .orElse(null));
+            ClassLoader baseLoader = RT.baseLoader();
+            ClassLoader loader = callerLoader != null ? callerLoader
+                    : (baseLoader != null ? baseLoader : GenClass.class.getClassLoader());
+            int n = Math.min(aotVarNames.length, aotClassNames.length);
+            for (int i = 0; i < n; i++) {
+                try {
+                    Class<?> fnCls;
+                    try {
+                        fnCls = Class.forName(aotClassNames[i], false, loader);
+                    } catch (ClassNotFoundException e) {
+                        if (baseLoader != null && baseLoader != loader) {
+                            fnCls = Class.forName(aotClassNames[i], false, baseLoader);
+                        } else {
+                            throw e;
+                        }
+                    }
+                    if (Fn.class.isAssignableFrom(fnCls)) {
+                        precompiled.put(nsName + "/" + aotVarNames[i], fnCls);
+                    }
+                } catch (Throwable ignored) {
+                    // Graceful fallback to source compilation for this var if class cannot be loaded
+                }
+            }
+        }
+
         Namespace savedNs = RT.currentNS();
+        Map<String, Class<?>> prevAot = AOT_PRECOMPILED_FNS.get();
+        if (!precompiled.isEmpty()) {
+            if (prevAot != null) {
+                Map<String, Class<?>> merged = new HashMap<>(prevAot);
+                merged.putAll(precompiled);
+                AOT_PRECOMPILED_FNS.set(merged);
+            } else {
+                AOT_PRECOMPILED_FNS.set(precompiled);
+            }
+        }
         Var.pushThreadBindings(Map.of(RT.CURRENT_NS, savedNs, RT.COMPILE_FILES, Boolean.FALSE));
         Core.beginLibLoading(nsName);
         try {
@@ -117,6 +226,8 @@ public final class GenClass {
         } finally {
             Core.endLibLoading(nsName);
             Var.popThreadBindings();
+            if (prevAot == null) AOT_PRECOMPILED_FNS.remove();
+            else AOT_PRECOMPILED_FNS.set(prevAot);
         }
     }
 
@@ -813,25 +924,21 @@ public final class GenClass {
             addMethod(0x0008, "<clinit>", "()V", 4, 0, code.toByteArray());
         }
 
-        void emitNamespaceInitMethods(String nsName, String sourceName, String[] chunks) {
+        void emitNamespaceInitMethods(
+                String nsName, String sourceName, String[] chunks,
+                String[] aotVarNames, String[] aotClassNames) {
             // public static synchronized void load()
             ByteArrayOutputStream code = new ByteArrayOutputStream();
             emitLdc(code, cpString(nsName));
             emitLdc(code, cpString(sourceName));
-            emitIntConst(code, chunks.length);
-            int strCls = cpClass("java/lang/String");
-            code.write(0xbd); code.write(strCls >> 8); code.write(strCls); // anewarray String
-            for (int i = 0; i < chunks.length; i++) {
-                code.write(0x59); // dup
-                emitIntConst(code, i);
-                emitLdc(code, cpString(chunks[i]));
-                code.write(0x53); // aastore
-            }
+            emitStringArray(code, chunks);
+            emitStringArray(code, aotVarNames);
+            emitStringArray(code, aotClassNames);
             int loadRef = cpMethodref("cljl/GenClass", "loadCompiledNamespace",
-                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V");
+                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)V");
             code.write(0xb8); code.write(loadRef >> 8); code.write(loadRef);
             code.write(0xb1);
-            addMethod(0x0029, "load", "()V", 8, 0, code.toByteArray()); // PUBLIC | STATIC | SYNCHRONIZED
+            addMethod(0x0029, "load", "()V", 10, 0, code.toByteArray()); // PUBLIC | STATIC | SYNCHRONIZED
 
             // static { load(); }
             ByteArrayOutputStream clinit = new ByteArrayOutputStream();
@@ -839,6 +946,19 @@ public final class GenClass {
             clinit.write(0xb8); clinit.write(selfLoad >> 8); clinit.write(selfLoad);
             clinit.write(0xb1);
             addMethod(0x0008, "<clinit>", "()V", 2, 0, clinit.toByteArray());
+        }
+
+        private void emitStringArray(ByteArrayOutputStream code, String[] arr) {
+            int n = arr != null ? arr.length : 0;
+            emitIntConst(code, n);
+            int strCls = cpClass("java/lang/String");
+            code.write(0xbd); code.write(strCls >> 8); code.write(strCls); // anewarray String
+            for (int i = 0; i < n; i++) {
+                code.write(0x59); // dup
+                emitIntConst(code, i);
+                emitLdc(code, cpString(arr[i]));
+                code.write(0x53); // aastore
+            }
         }
 
         void emitCtor(

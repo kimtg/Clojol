@@ -1285,6 +1285,14 @@ public final class Compiler {
         return compile(evalMap, scope, false);
     }
 
+    private static boolean isTopLevelFnForm(Object form) {
+        if (!(form instanceof ISeq seq)) return false;
+        ISeq s = seq.seq();
+        if (s == null || !(s.first() instanceof Symbol op)) return false;
+        return ("fn".equals(op.name) && (op.ns == null || "clojure.core".equals(op.ns)))
+                || ("fn*".equals(op.name) && op.ns == null);
+    }
+
     private static Node compileDef(ISeq args, Scope scope) {
         Integer defLine = CURRENT_LINE.get();
         Object fileObj = RT.FILE.get();
@@ -1301,13 +1309,22 @@ public final class Compiler {
                 doc = docStr;
                 more = more.next();
             }
-            Var prevDefVar = DIRECT_DEF_VAR.get();
-            DIRECT_DEF_VAR.set(v);
-            try {
-                initNode = compile(more.first(), scope, false);
-            } finally {
-                if (prevDefVar == null) DIRECT_DEF_VAR.remove();
-                else DIRECT_DEF_VAR.set(prevDefVar);
+            Object initForm = more.first();
+            if (scope == null && GenClass.hasAotFn(ns.name.name, sym.name) && isTopLevelFnForm(initForm)) {
+                Fn aotFn = GenClass.takeAotFn(ns.name.name, sym.name);
+                if (aotFn != null) {
+                    initNode = new ConstNode(aotFn);
+                }
+            }
+            if (initNode == null) {
+                Var prevDefVar = DIRECT_DEF_VAR.get();
+                DIRECT_DEF_VAR.set(v);
+                try {
+                    initNode = compile(initForm, scope, false);
+                } finally {
+                    if (prevDefVar == null) DIRECT_DEF_VAR.remove();
+                    else DIRECT_DEF_VAR.set(prevDefVar);
+                }
             }
         }
         if (initNode instanceof ConstNode cn && cn.val instanceof CompiledFn cfn) {
