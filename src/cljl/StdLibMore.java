@@ -157,6 +157,17 @@ public final class StdLibMore {
         Var shDir = ns.intern(Symbol.intern("*sh-dir*")).bindRoot(null).setDynamic();
         Var shEnv = ns.intern(Symbol.intern("*sh-env*")).bindRoot(null).setDynamic();
 
+        ns.intern("as-env-strings", Fn.of1("as-env-strings", arg -> {
+            if (arg == null) return null;
+            if (arg instanceof String[] sa) return sa;
+            List<String> out = new ArrayList<>();
+            for (ISeq s = RT.seq(arg); s != null; s = s.next()) {
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                out.add(RT.name(e.getKey()) + "=" + e.getValue());
+            }
+            return out.toArray(new String[0]);
+        }));
+
         ns.internMacro("with-sh-dir", Fn.ofVarargs("with-sh-dir", args -> {
             List<Object> body = new ArrayList<>();
             body.add(Symbol.intern("binding"));
@@ -312,30 +323,53 @@ public final class StdLibMore {
     private static synchronized void initJavadoc() {
         if (LOADED.contains("clojure.java.javadoc")) return;
         Namespace ns = Namespace.findOrCreate("clojure.java.javadoc");
-        String coreApi = "https://docs.oracle.com/en/java/javase/21/docs/api/";
+        String coreApi = "https://docs.oracle.com/en/java/javase/21/docs/api/%s/";
         Var coreVar = ns.intern(Symbol.intern("*core-java-api*")).bindRoot(coreApi).setDynamic();
         Atom localDocs = new Atom(PersistentList.EMPTY);
-        Atom remoteDocs = new Atom(PersistentHashMap.create("java.", coreApi, "javax.", coreApi));
-        ns.intern(Symbol.intern("*local-javadocs*")).bindRoot(localDocs).setDynamic();
-        ns.intern(Symbol.intern("*remote-javadocs*")).bindRoot(remoteDocs).setDynamic();
-        ns.intern(Symbol.intern("*feeling-lucky*")).bindRoot(Boolean.TRUE).setDynamic();
-        ns.intern(Symbol.intern("*feeling-lucky-url*")).bindRoot("http://www.google.com/search?btnI=I%27m%20Feeling%20Lucky&q=allinurl:").setDynamic();
+        Atom remoteDocs = new Atom(PersistentHashMap.create(
+                "java.", coreApi, "javax.", coreApi,
+                "org.ietf.jgss.", coreApi, "org.omg.", coreApi,
+                "org.w3c.dom.", coreApi, "org.xml.sax.", coreApi));
+        Var localVar = ns.intern(Symbol.intern("*local-javadocs*")).bindRoot(localDocs).setDynamic();
+        Var remoteVar = ns.intern(Symbol.intern("*remote-javadocs*")).bindRoot(remoteDocs).setDynamic();
+        Var luckyVar = ns.intern(Symbol.intern("*feeling-lucky*")).bindRoot(Boolean.TRUE).setDynamic();
+        Var luckyUrlVar = ns.intern(Symbol.intern("*feeling-lucky-url*")).bindRoot("http://www.google.com/search?btnI=I%27m%20Feeling%20Lucky&q=allinurl:").setDynamic();
         ns.intern("add-local-javadoc", Fn.of1("add-local-javadoc", path ->
                 localDocs.swap(Fn.of1("add-local", l -> RT.conj(l, path)))));
         ns.intern("add-remote-javadoc", Fn.of2("add-remote-javadoc", (prefix, url) ->
                 remoteDocs.swap(Fn.of1("add-remote", m -> RT.assoc(m, prefix, url)))));
-        ns.intern("javadoc", Fn.of1("javadoc", classOrObj -> {
-            Class<?> c = classOrObj instanceof Class<?> cl ? cl : classOrObj.getClass();
-            String cname = c.getName();
+        Fn javadocUrlFn = Fn.of1("javadoc-url", cnameObj -> {
+            String cname = String.valueOf(cnameObj);
             String path = cname.replace('.', '/').replace('$', '.') + ".html";
-            String url = coreVar.deref() + "java.base/" + path;
-            for (ISeq s = RT.seq(remoteDocs.deref()); s != null; s = s.next()) {
+            Object remRef = remoteVar.deref();
+            Object remMap = (remRef instanceof clojure.lang.IDeref d) ? d.deref() : remRef;
+            for (ISeq s = RT.seq(remMap); s != null; s = s.next()) {
                 Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                if (cname.startsWith(String.valueOf(e.getKey()))) {
-                    url = e.getValue() + "java.base/" + path;
-                    break;
+                String prefix = String.valueOf(e.getKey());
+                if (cname.startsWith(prefix)) {
+                    String base = String.valueOf(e.getValue());
+                    if (base.contains("%s")) {
+                        String modName = "java.base";
+                        try {
+                            Class<?> cls = Class.forName(cname, false, RT.baseLoader());
+                            String mn = cls.getModule() != null ? cls.getModule().getName() : null;
+                            if (mn != null) modName = mn;
+                        } catch (Throwable ignored) {}
+                        base = String.format(base, modName);
+                    }
+                    return base + path;
                 }
             }
+            if (RT.truthy(luckyVar.deref())) {
+                return luckyUrlVar.deref() + path;
+            }
+            return null;
+        });
+        ns.intern("javadoc-url", javadocUrlFn);
+        ns.intern("javadoc", Fn.of1("javadoc", classOrObj -> {
+            Class<?> c = classOrObj instanceof Class<?> cl ? cl : classOrObj.getClass();
+            Object urlObj = javadocUrlFn.invoke(c.getName());
+            String url = urlObj != null ? urlObj.toString() : (String.format(String.valueOf(coreVar.deref()), "java.base") + c.getName().replace('.', '/').replace('$', '.') + ".html");
             try {
                 openUrlInBrowser(URI.create(url));
             } catch (Exception ignored) {
@@ -433,6 +467,16 @@ public final class StdLibMore {
             PrintWriter pw = StdLib.outWriter();
             pw.print(RT.currentNS().name.name + "=> ");
             pw.flush();
+            return null;
+        }));
+        ns.intern("eval-opt", Fn.of1("eval-opt", strObj -> {
+            String src = String.valueOf(strObj);
+            Reader r = new Reader(src, "NO_SOURCE_PATH");
+            Fn prnFn = (Fn) RT.CLOJURE_NS.findInternedVar(Symbol.intern("prn")).deref();
+            r.consumeForms(form -> {
+                Object val = Compiler.eval(form);
+                if (val != null) prnFn.invoke(val);
+            });
             return null;
         }));
         ns.intern("repl-caught", Fn.of1("repl-caught", e -> {
@@ -683,6 +727,8 @@ public final class StdLibMore {
                     (if (= (equality-partition a) (equality-partition b))
                       (diff-similar a b)
                       (atom-diff a b))))
+                (alter-meta! #'equality-partition assoc :added "1.3")
+                (alter-meta! #'diff-similar assoc :added "1.3")
                 """, "clojure/data.clj");
         } finally {
             Var.popThreadBindings();
@@ -1329,7 +1375,6 @@ public final class StdLibMore {
 
             SAXParserFactory spf = SAXParserFactory.newInstance();
             spf.setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            spf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
             spf.setFeature("http://xml.org/sax/features/external-general-entities", false);
             spf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
             spf.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);

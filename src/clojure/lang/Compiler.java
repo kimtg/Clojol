@@ -42,7 +42,8 @@ public final class Compiler {
         public final int line;
 
         public CompilerException(String source, int line, Throwable cause) {
-            super("Syntax error compiling at (" + source + ":" + line + ")", cause);
+            super("Syntax error compiling at (" + source + ":" + line + ")"
+                    + (cause != null && cause.getMessage() != null ? ": " + cause.getMessage() : ""), cause);
             this.source = source;
             this.line = line;
         }

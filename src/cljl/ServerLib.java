@@ -59,19 +59,23 @@ public final class ServerLib {
 
         ns.intern("validate-opts", Fn.of1("validate-opts", optsObj -> {
             if (!(optsObj instanceof IPersistentMap m)) {
-                throw new IllegalArgumentException("Server options must be a map");
+                throw new clojure.lang.ExceptionInfo("Server options must be a map", PersistentHashMap.EMPTY);
             }
             Object name = m.valAt(kName);
+            if (name == null || (name instanceof String s && s.isEmpty())) {
+                throw new clojure.lang.ExceptionInfo("Missing required socket server property :name", m);
+            }
+            if (!m.containsKey(kPort) || m.valAt(kPort) == null) {
+                throw new clojure.lang.ExceptionInfo("Missing required socket server property :port", m);
+            }
             Object port = m.valAt(kPort);
+            if (!(port instanceof Long || port instanceof Integer || port instanceof Short || port instanceof Byte)
+                    || ((Number) port).longValue() < 0 || ((Number) port).longValue() > 65535) {
+                throw new clojure.lang.ExceptionInfo("Invalid socket server port: " + port, m);
+            }
             Object accept = m.valAt(kAccept);
-            if (!(name instanceof String) || ((String) name).isEmpty()) {
-                throw new IllegalArgumentException("Missing or invalid :name in server opts: " + optsObj);
-            }
-            if (!(port instanceof Number) || ((Number) port).intValue() < 0 || ((Number) port).intValue() > 65535) {
-                throw new IllegalArgumentException("Missing or invalid :port in server opts: " + optsObj);
-            }
-            if (!(accept instanceof Symbol)) {
-                throw new IllegalArgumentException("Missing or invalid :accept symbol in server opts: " + optsObj);
+            if (accept == null) {
+                throw new clojure.lang.ExceptionInfo("Missing required socket server property :accept", m);
             }
             return null;
         }));
@@ -121,10 +125,28 @@ public final class ServerLib {
 
         ns.intern("start-server", Fn.of1("start-server", optsObj -> {
             IPersistentMap opts = (IPersistentMap) optsObj;
-            String name = String.valueOf(opts.valAt(kName, "server-" + RT.nextID()));
-            int port = (int) Numbers.toLong(opts.valAt(kPort, 0L));
+            Object nameObj = opts.valAt(kName);
+            if (nameObj == null || !(nameObj instanceof String || nameObj instanceof Symbol || nameObj instanceof Keyword)) {
+                throw new clojure.lang.ExceptionInfo("Missing required socket server property :name", opts);
+            }
+            String name = String.valueOf(nameObj);
+            if (!opts.containsKey(kPort) || opts.valAt(kPort) == null) {
+                throw new clojure.lang.ExceptionInfo("Missing required socket server property :port", opts);
+            }
+            Object portObj = opts.valAt(kPort);
+            if (!(portObj instanceof Long || portObj instanceof Integer || portObj instanceof Short || portObj instanceof Byte)) {
+                throw new clojure.lang.ExceptionInfo("Invalid socket server port: " + portObj, opts);
+            }
+            long portLong = ((Number) portObj).longValue();
+            if (portLong < 0 || portLong > 65535) {
+                throw new clojure.lang.ExceptionInfo("Invalid socket server port: " + portObj, opts);
+            }
+            int port = (int) portLong;
+            Object acceptSym = opts.valAt(kAccept);
+            if (acceptSym == null) {
+                throw new clojure.lang.ExceptionInfo("Missing required socket server property :accept", opts);
+            }
             String address = opts.valAt(kAddress) != null ? String.valueOf(opts.valAt(kAddress)) : "127.0.0.1";
-            Object acceptSym = opts.valAt(kAccept, Symbol.intern("clojure.core.server", "repl"));
             Fn resolveFn = (Fn) ns.findInternedVar(Symbol.intern("resolve-fn")).deref();
             Fn acceptFn = (Fn) resolveFn.invoke(acceptSym);
             Object acceptArgsObj = opts.valAt(kArgs);
@@ -183,6 +205,38 @@ public final class ServerLib {
                 throw RT.sneakyThrow(e);
             }
             return null;
+        }));
+
+        ns.intern("parse-props", Fn.of1("parse-props", propsObj -> {
+            PersistentHashMap ret = PersistentHashMap.EMPTY;
+            if (propsObj instanceof java.util.Properties props) {
+                for (String k : props.stringPropertyNames()) {
+                    if (k != null && k.startsWith("clojure.server.")) {
+                        String name = k.substring("clojure.server.".length());
+                        String v = props.getProperty(k);
+                        if (v != null) {
+                            Object parsed = Reader.readEdnString(null, v);
+                            if (parsed instanceof IPersistentMap pm) {
+                                pm = pm.assoc(Keyword.intern("name"), name);
+                                ret = ret.assoc(name, pm);
+                            }
+                        }
+                    }
+                }
+            } else if (propsObj instanceof Map<?, ?> m) {
+                for (Map.Entry<?, ?> e : new ArrayList<>(m.entrySet())) {
+                    String k = e.getKey() != null ? e.getKey().toString() : null;
+                    if (k != null && k.startsWith("clojure.server.") && e.getValue() != null) {
+                        String name = k.substring("clojure.server.".length());
+                        Object parsed = Reader.readEdnString(null, e.getValue().toString());
+                        if (parsed instanceof IPersistentMap pm) {
+                            pm = pm.assoc(Keyword.intern("name"), name);
+                            ret = ret.assoc(name, pm);
+                        }
+                    }
+                }
+            }
+            return ret;
         }));
 
         Core.markLibLoaded("clojure.core.server");

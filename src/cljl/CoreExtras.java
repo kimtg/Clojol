@@ -195,11 +195,14 @@ public final class CoreExtras {
                     ste.getFileName(),
                     (long) ste.getLineNumber()));
         }
+        Throwable root = t;
+        while (root.getCause() != null) root = root.getCause();
         PersistentHashMap res = PersistentHashMap.EMPTY
                 .assoc(Keyword.intern("via"), PersistentVector.create(via))
                 .assoc(Keyword.intern("trace"), PersistentVector.create(trace));
-        if (t.getMessage() != null) res = res.assoc(Keyword.intern("cause"), t.getMessage());
-        if (t instanceof clojure.lang.IExceptionInfo ei) res = res.assoc(Keyword.intern("data"), ei.getData());
+        if (root.getMessage() != null) res = res.assoc(Keyword.intern("cause"), root.getMessage());
+        if (root instanceof clojure.lang.IExceptionInfo ei) res = res.assoc(Keyword.intern("data"), ei.getData());
+        else if (t instanceof clojure.lang.IExceptionInfo ei) res = res.assoc(Keyword.intern("data"), ei.getData());
         return res;
     }
 
@@ -572,8 +575,11 @@ public final class CoreExtras {
         }));
     }
 
-    private static ISeq sequeImpl(int n, Object s) {
-        BlockingQueue<Object> q = new LinkedBlockingQueue<>(Math.max(1, n));
+    @SuppressWarnings("unchecked")
+    private static ISeq sequeImpl(Object nOrQ, Object s) {
+        BlockingQueue<Object> q = (nOrQ instanceof BlockingQueue<?> bq)
+                ? (BlockingQueue<Object>) bq
+                : new LinkedBlockingQueue<>(Math.max(1, (int) Numbers.toLong(nOrQ)));
         Object END = new Object();
         Atom.VIRTUAL_EXECUTOR.execute(() -> {
             try {
@@ -844,8 +850,8 @@ public final class CoreExtras {
 
     public static PersistentHashMap deriveHierarchy(Object hObj, Object tag, Object parent) {
         PersistentHashMap h = PersistentHashMap.fromMap(hObj);
-        if (RT.equiv(tag, parent)) throw new IllegalArgumentException("Cannot derive self");
-        if (isa(h, parent, tag)) throw new IllegalArgumentException("Cyclic derivation: " + tag + " -> " + parent);
+        if (RT.equiv(tag, parent)) throw new AssertionError("Assert failed: (not= tag parent)");
+        if (isa(h, parent, tag)) throw new IllegalArgumentException("Cyclic derivation: " + parent + " has " + tag + " as ancestor");
         PersistentHashMap parents = PersistentHashMap.fromMap(h.valAt(KW_PARENTS, PersistentHashMap.EMPTY));
         PersistentHashMap ancestors = PersistentHashMap.fromMap(h.valAt(KW_ANCESTORS, PersistentHashMap.EMPTY));
         PersistentHashMap descendants = PersistentHashMap.fromMap(h.valAt(KW_DESCENDANTS, PersistentHashMap.EMPTY));
@@ -1113,6 +1119,17 @@ public final class CoreExtras {
         };
     }
 
+    private static void checkTypeNameCollision(Symbol nameSym) {
+        Namespace cur = RT.currentNS();
+        Object existing = cur.getMapping(nameSym);
+        if (existing instanceof Class<?> c) {
+            String expected = cur.name.name.replace('-', '_') + "." + nameSym.name;
+            if (!c.getName().equals(expected)) {
+                throw new IllegalStateException(nameSym + " already refers to: " + c + " in namespace: " + cur.name);
+            }
+        }
+    }
+
     private static Object expandTypeOrRecord(Object[] args, boolean isRecord) {
         Symbol nameSym = (Symbol) args[0];
         PersistentVector fieldsVec = (PersistentVector) args[1];
@@ -1124,7 +1141,11 @@ public final class CoreExtras {
         Keyword unsyncKw = Keyword.intern("unsynchronized-mutable");
         Keyword tagKw = Keyword.intern("tag");
         for (int i = 0; i < fieldsVec.count(); i++) {
-            Symbol fs = (Symbol) fieldsVec.nth(i);
+            Object fObj = fieldsVec.nth(i);
+            if (!(fObj instanceof Symbol fs)) {
+                throw new AssertionError("defrecord and deftype fields must be symbols, "
+                        + RT.currentNS().name + "." + nameSym + " had: " + RT.printString(fObj));
+            }
             fieldNames.add(fs.name);
             PersistentHashMap fm = fs.meta();
             fieldTypeTags.add(fieldTypeCode(fm, tagKw));
@@ -1164,7 +1185,7 @@ public final class CoreExtras {
             List<Object> protoM = new ArrayList<>();
             for (Map.Entry<String, List<ISeq>> e : specGrouped.entrySet()) {
                 protoM.add(Keyword.intern(e.getKey()));
-                protoM.add(buildMethodFnForm(e.getValue()));
+                protoM.add(buildMethodFnForm(e.getValue(), true));
             }
             protoMapKVs.add(spec);
             protoMapKVs.add(RT.cons(Symbol.intern("clojure.core", "hash-map"), PersistentList.create(protoM)));
@@ -1173,7 +1194,7 @@ public final class CoreExtras {
         List<Object> javaMapKVs = new ArrayList<>();
         for (Map.Entry<String, List<ISeq>> e : allJavaGrouped.entrySet()) {
             javaMapKVs.add(e.getKey());
-            javaMapKVs.add(buildMethodFnForm(e.getValue()));
+            javaMapKVs.add(buildMethodFnForm(e.getValue(), true));
         }
 
         if (isRecord) {
@@ -1445,11 +1466,68 @@ public final class CoreExtras {
         }
     }
 
-    private static ISeq buildMethodFnForm(List<ISeq> arities) {
-        if (arities.size() == 1) {
-            return RT.cons(Symbol.intern("clojure.core", "fn"), arities.get(0));
+    private static boolean formMentionsRecur(Object form) {
+        if (form instanceof Symbol sym) return sym.ns == null && "recur".equals(sym.name);
+        if (form instanceof ISeq seq) {
+            for (ISeq s = seq.seq(); s != null; s = s.next()) {
+                if (formMentionsRecur(s.first())) return true;
+            }
+        } else if (form instanceof PersistentVector pv) {
+            for (int i = 0; i < pv.count(); i++) {
+                if (formMentionsRecur(pv.nth(i))) return true;
+            }
+        } else if (form instanceof IPersistentMap pm) {
+            for (ISeq s = pm.seq(); s != null; s = s.next()) {
+                Map.Entry<?, ?> me = (Map.Entry<?, ?>) s.first();
+                if (formMentionsRecur(me.getKey()) || formMentionsRecur(me.getValue())) return true;
+            }
+        } else if (form instanceof PersistentHashSet ps) {
+            for (ISeq s = ps.seq(); s != null; s = s.next()) {
+                if (formMentionsRecur(s.first())) return true;
+            }
         }
-        return RT.cons(Symbol.intern("clojure.core", "fn"), PersistentList.create(arities));
+        return false;
+    }
+
+    private static ISeq wrapMethodArityForRecur(ISeq arity) {
+        if (arity == null || !(arity.first() instanceof PersistentVector params) || params.count() < 1) {
+            return arity;
+        }
+        ISeq body = arity.next();
+        if (!formMentionsRecur(body)) return arity;
+        // Reify/deftype/defrecord/proxy method recur targets non-this parameters only.
+        List<Object> fnParams = new ArrayList<>(params.count());
+        fnParams.add(params.nth(0));
+        List<Object> loopBindings = new ArrayList<>((params.count() - 1) * 2);
+        for (int i = 1; i < params.count(); i++) {
+            Object p = params.nth(i);
+            Symbol g = Symbol.intern("mp__" + RT.nextID());
+            if (p instanceof IMeta im && im.meta() != null) {
+                g = (Symbol) g.withMeta(im.meta());
+            }
+            fnParams.add(g);
+            loopBindings.add(p);
+            loopBindings.add(g);
+        }
+        Object loopForm = RT.cons(Symbol.intern("clojure.core", "loop"),
+                RT.cons(PersistentVector.create(loopBindings), body));
+        return PersistentList.createFromArray(PersistentVector.create(fnParams), loopForm);
+    }
+
+    private static ISeq buildMethodFnForm(List<ISeq> arities) {
+        return buildMethodFnForm(arities, false);
+    }
+
+    private static ISeq buildMethodFnForm(List<ISeq> arities, boolean recurExcludesThis) {
+        List<ISeq> effective = arities;
+        if (recurExcludesThis) {
+            effective = new ArrayList<>(arities.size());
+            for (ISeq a : arities) effective.add(wrapMethodArityForRecur(a));
+        }
+        if (effective.size() == 1) {
+            return RT.cons(Symbol.intern("clojure.core", "fn"), effective.get(0));
+        }
+        return RT.cons(Symbol.intern("clojure.core", "fn"), PersistentList.create(effective));
     }
 
     private static Object expandReify(Object[] args) {
@@ -1470,7 +1548,7 @@ public final class CoreExtras {
             List<Object> protoM = new ArrayList<>();
             for (Map.Entry<String, List<ISeq>> e : specGrouped.entrySet()) {
                 protoM.add(Keyword.intern(e.getKey()));
-                protoM.add(buildMethodFnForm(e.getValue()));
+                protoM.add(buildMethodFnForm(e.getValue(), true));
             }
             protoMapKVs.add(spec);
             protoMapKVs.add(RT.cons(Symbol.intern("clojure.core", "hash-map"), PersistentList.create(protoM)));
@@ -1478,7 +1556,7 @@ public final class CoreExtras {
         List<Object> javaMapKVs = new ArrayList<>();
         for (Map.Entry<String, List<ISeq>> e : allJavaGrouped.entrySet()) {
             javaMapKVs.add(e.getKey());
-            javaMapKVs.add(buildMethodFnForm(e.getValue()));
+            javaMapKVs.add(buildMethodFnForm(e.getValue(), true));
         }
         return PersistentList.createFromArray(
                 Symbol.intern("clojure.core", "reify*"),
@@ -1538,7 +1616,9 @@ public final class CoreExtras {
                     acc = rf.invoke(acc, it.next());
                     if (acc instanceof Reduced r) { acc = r.deref(); break; }
                 }
-                return rf.invoke(acc);
+                Object res = rf.invoke(acc);
+                if (pv.meta() != null && res instanceof IObj io) return io.withMeta(pv.meta());
+                return res;
             }
             Fn rf = (Fn) xform.invoke(new Fn.NamedFn("conj") {
                 @Override public Object invoke() { return PersistentVector.EMPTY; }
@@ -1555,7 +1635,8 @@ public final class CoreExtras {
         if (to instanceof PersistentVector pv) {
             PersistentVector.TransientVector tv = pv.asTransient();
             while (it.hasNext()) tv = tv.conj(it.next());
-            return tv.persistent();
+            PersistentVector res = tv.persistent();
+            return pv.meta() != null ? res.withMeta(pv.meta()) : res;
         }
         Object acc = to;
         while (it.hasNext()) acc = RT.conj(acc, it.next());
@@ -2370,7 +2451,7 @@ public final class CoreExtras {
             return i;
         
             }
-            case 22: { Object n = _a; Object s = _b; return (sequeImpl((int) Numbers.toLong(n), s)); }
+            case 22: { Object n = _a; Object s = _b; return (sequeImpl(n, s)); }
             case 23: {
                 Object m = _a; Object f = _b;
             if (m == null) return PersistentHashMap.EMPTY;
@@ -2545,6 +2626,7 @@ public final class CoreExtras {
             }
             case 52: {
                 Object nameSym = _a; Object sigs = _b;
+            checkTypeNameCollision((Symbol) nameSym);
             Namespace cur = RT.currentNS();
             String binaryName = cur.name.name.replace('-', '_') + "." + ((Symbol) nameSym).name;
             List<TypeFactory.MethodSig> ms = new ArrayList<>();
@@ -3539,7 +3621,9 @@ public final class CoreExtras {
         
             }
             case 60: { Object[] args = _args; return (expandReify(args)); }
-            case 61: { Object[] args = _args; return (PersistentList.createFromArray(
+            case 61: {
+                Object[] args = _args;
+                return (PersistentList.createFromArray(
                         Symbol.intern("clojure.core", "definterface*"),
                         PersistentList.createFromArray(Symbol.intern("quote"), args[0]),
                         PersistentList.createFromArray(Symbol.intern("quote"),
@@ -3615,7 +3699,7 @@ public final class CoreExtras {
                 List<Object> mapKVs = new ArrayList<>();
                 for (Map.Entry<String, List<ISeq>> e : grouped.entrySet()) {
                     mapKVs.add(e.getKey());
-                    mapKVs.add(buildMethodFnForm(e.getValue()));
+                    mapKVs.add(buildMethodFnForm(e.getValue(), true));
                 }
                 return PersistentList.createFromArray(
                         Symbol.intern("clojure.core", "init-proxy"),
@@ -3637,6 +3721,7 @@ public final class CoreExtras {
                 // register-record-class*: defines JVM record class & constructors before method fns compile
                 Object[] args = _args;
                 Symbol nameSym = (Symbol) args[0];
+                checkTypeNameCollision(nameSym);
                 String[] fields = toStringArray(args[1]);
                 Class<?>[] ifaces = resolveInterfaces(args[2]);
                 Set<String> implMethodNames = new HashSet<>();
@@ -3745,6 +3830,7 @@ public final class CoreExtras {
                 // register-type-class*: defines deftype JVM class & ->Name ctor BEFORE method bodies compile
                 Object[] args = _args;
                 Symbol nameSym = (Symbol) args[0];
+                checkTypeNameCollision(nameSym);
                 String[] fields = toStringArray(args[1]);
                 Class<?>[] ifaces = resolveInterfaces(args[2]);
                 Set<String> implMethodNames = new HashSet<>();

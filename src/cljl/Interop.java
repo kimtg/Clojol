@@ -581,10 +581,10 @@ public final class Interop {
                     Object[] coerced = coerceArgs(classMethod.getParameterTypes(), classMethod.isVarArgs(), args);
                     return boxResult(classMethod.invoke(clazz, coerced));
                 }
-                if (arity == 0) {
+                if (arity == 0 && hasStaticField(clazz, methodName)) {
                     return getStaticField(clazz, methodName);
                 }
-                throw new IllegalArgumentException("No matching static method " + methodName + " on " + clazz.getName());
+                throw new IllegalArgumentException("No matching method " + methodName + " found taking " + arity + " args for " + clazz.getName());
             }
             Object[] coerced = coerceArgs(best.getParameterTypes(), best.isVarArgs(), args);
             return boxResult(best.invoke(null, coerced));
@@ -1030,7 +1030,7 @@ public final class Interop {
             }
             Class<?> compType = paramTypes[fixed].getComponentType();
             if (argCount == fixed + 1 && args[fixed] != null && paramTypes[fixed].isInstance(args[fixed])) {
-                return score;
+                return (score - 10) + argScore(paramTypes[fixed], args[fixed]);
             }
             for (int i = fixed; i < argCount; i++) {
                 int s = argScore(compType, args[i]);
@@ -1365,7 +1365,8 @@ public final class Interop {
     private static Method[] buildUniqueByArity(Class<?> clazz, String label, List<Method> methods, Class<?>[] paramTags) {
         List<Method> dedup = dedupMethods(methods);
         if (dedup.isEmpty()) {
-            throw new IllegalArgumentException("No matching method " + label + (paramTags != null ? " for param-tags" : ""));
+            throw new IllegalArgumentException("No matching " + (label.contains("/.") ? "instance method " : "static method ")
+                    + label + (paramTags != null ? " for param-tags" : ""));
         }
         if (paramTags != null) {
             if (dedup.size() > 1) {

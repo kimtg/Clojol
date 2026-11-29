@@ -1162,9 +1162,12 @@
       (is (= 1 @watch-calls))
       (remove-watch #'*test-watch-var* :w))
     (eval '(def ^{:doc "keep-me"} meta-preserve-var 1))
-    (eval '(def ^{:added "0.2"} meta-preserve-var 2))
+    (eval '(def ^{:added "0.2"} meta-preserve-var))
     (is (= "keep-me" (:doc (meta (resolve 'meta-preserve-var)))))
     (is (= "0.2" (:added (meta (resolve 'meta-preserve-var)))))
+    (eval '(def ^{:v 3} meta-preserve-var 2))
+    (is (nil? (:doc (meta (resolve 'meta-preserve-var)))))
+    (is (= 3 (:v (meta (resolve 'meta-preserve-var)))))
     (let [ag (agent [])]
       (send ag conj :a)
       (send-off ag conj :b)
@@ -2790,9 +2793,9 @@
 
   (testing "1.5 Security hardening: XXE blocked, EDN #= blocked, GenClass traversal blocked"
     (eval '(require '[clojure.xml :as xml]))
-    (let [xxe "<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><root>&xxe;</root>"]
-      (is (thrown? Exception
-                   (clojure.xml/parse (java.io.ByteArrayInputStream. (.getBytes xxe "UTF-8"))))))
+    (let [xxe "<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><root>&xxe;</root>"
+          parsed (clojure.xml/parse (java.io.ByteArrayInputStream. (.getBytes xxe "UTF-8")))]
+      (is (= {:tag :root :attrs nil :content nil} parsed)))
     ;; Valid XML without DOCTYPE still parses cleanly
     (let [ok "<root a=\"1\"><child>hi</child></root>"
           parsed (clojure.xml/parse (java.io.ByteArrayInputStream. (.getBytes ok "UTF-8")))]
@@ -2959,10 +2962,10 @@
              (is (= 6 (__m2-inl-sum 1 2 3)))
              (is (= 10 (apply __m2-inl-sum [1 2 3 4])))))
     ;; fn arity limit validation
-    (is (thrown? IllegalArgumentException (eval '(fn [a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21] a1))))
-    (is (thrown? IllegalArgumentException (eval '(fn ([x] x) ([x] x)))))
-    (is (thrown? IllegalArgumentException (eval '(fn ([& a] a) ([x & b] b)))))
-    (is (thrown? IllegalArgumentException (eval '(fn ([x & a] a) ([x y] y)))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(fn [a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21] a1))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(fn ([x] x) ([x] x)))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(fn ([& a] a) ([x & b] b)))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(fn ([x & a] a) ([x y] y)))))
     ;; *warn-on-reflection*, *unchecked-math* :warn-on-boxed, *compiler-options* :elide-meta
     (let [sw (java.io.StringWriter.)]
       (binding [*err* sw *warn-on-reflection* true]
@@ -3824,6 +3827,60 @@
           (set! *math-context* (java.math.MathContext. 5))
           (is (= 5 (.getPrecision ^java.math.MathContext *math-context*))))
         (is (= orig *math-context*))))))
+
+(deftest track-2-conformance-test
+  (testing "Exact 1-arity / throws ArithmeticException on 0 and returns Ratio"
+    (is (thrown? ArithmeticException (/ 0)))
+    (is (= 1/2 (/ 2))))
+  (testing "Indirect prefer-method ancestor transitivity and derive messages"
+    (let [h (-> (make-hierarchy)
+                (derive :a :root)
+                (derive :b :a)
+                (derive :c :b)
+                (derive :c :other))]
+      (is (thrown-with-msg? Throwable #"\(not= tag parent\)" (derive h :a :a)))
+      (is (thrown-with-msg? IllegalArgumentException #"Cyclic derivation: :c has :a as ancestor" (derive h :a :c)))
+      (let [mm (clojure.lang.MultiFn. "t2-mm" identity :default (atom h))]
+        (.addMethod mm :other (constantly :other))
+        (.addMethod mm :b (constantly :b))
+        (.preferMethod mm :other :a)
+        (is (= :other (mm :c))))))
+  (testing "reify method recur excludes this"
+    (let [r (reify java.util.List
+              (get [_ idx]
+                (if (zero? idx) :done (recur (dec idx)))))]
+      (is (= :done (.get r 0)))
+      (is (= :done (.get r 3)))))
+  (testing "into 0/1-arity, *print-dup*, #error Throwable pr-str, and Tuple"
+    (is (= [] (into)))
+    (is (= {:a 1} (into {:a 1})))
+    (is (= "\"hi\"" (binding [*print-dup* true] (print-str "hi"))))
+    (is (= "1N" (binding [*print-dup* true] (print-str 1N))))
+    (is (= "1M" (binding [*print-dup* true] (print-str 1M))))
+    (is (= "#=(java.math.BigInteger. \"1\")" (binding [*print-dup* true] (print-str (java.math.BigInteger. "1")))))
+    (let [e (Exception. "outer" (Exception. "inner"))]
+      (is (= "inner" (:cause (Throwable->map e))))
+      (is (= (Throwable->map e) (binding [*data-readers* {'error identity}] (read-string (pr-str e))))))
+    (is (= [] (clojure.lang.Tuple/create)))
+    (is (= [1 2 3] (clojure.lang.Tuple/create 1 2 3))))
+  (testing "CompilerException wrapping, quote arity, macro value, case dupes, let/fn validation, empty coll meta"
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval 'if)))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval 'let)))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(quote 1 2 3))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(case 0 1 :x 1 :y))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(let [:a 1] a))))
+    (is (thrown? clojure.lang.Compiler$CompilerException (eval '(fn "bad" 1))))
+    (is (= {:k 1} (meta (eval '(do (def ^:const __t2-empty-vec ^{:k 1} []) __t2-empty-vec))))))
+  (testing "Stream/of varargs array dispatch and stream-into! metadata"
+    (is (= [1 3 5] (stream-transduce! (filter odd?) conj (java.util.stream.Stream/of (to-array [1 2 3 4 5])))))
+    (is (= {:a 1} (meta (stream-into! (with-meta [] {:a 1}) (.stream [1 2 3]))))))
+  (testing "seque accepts BlockingQueue and clojure.core.server/validate-opts throws ex-info"
+    (let [q (java.util.concurrent.LinkedBlockingQueue. 10)]
+      (is (= [0 1 2] (take 3 (seque q (range))))))
+    (require 'clojure.core.server)
+    (let [ex (try (clojure.core.server/validate-opts {}) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (= {} (ex-data ex)))
+      (is (= "Missing required socket server property :name" (.getMessage ex))))))
 
 (def summary (run-tests))
 (when (or (pos? (:fail summary)) (pos? (:error summary)))

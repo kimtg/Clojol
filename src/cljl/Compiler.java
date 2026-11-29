@@ -224,9 +224,26 @@ public final class Compiler {
         return eval(form, false);
     }
 
+    private static int formLine(Object form) {
+        Integer cur = CURRENT_LINE.get();
+        if (cur != null) return cur;
+        if (form instanceof IMeta im && im.meta() != null) {
+            Object ln = im.meta().valAt(LINE_KW);
+            if (ln instanceof Number n) return n.intValue();
+        }
+        return 0;
+    }
+
     public static Object eval(Object form, boolean freshLoader) {
         RT.ensureInit();
-        form = macroexpand(form, null);
+        Object origForm = form;
+        try {
+            form = macroexpand(form, null);
+        } catch (CompilerException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new CompilerException(String.valueOf(RT.FILE.get()), formLine(origForm), t);
+        }
         if (form instanceof ISeq seq) {
             ISeq s = seq.seq();
             if (s != null && s.first() instanceof Symbol sym && sym.ns == null && "do".equals(sym.name)) {
@@ -237,7 +254,14 @@ public final class Compiler {
                 return ret;
             }
         }
-        Node node = compile(form, null);
+        Node node;
+        try {
+            node = compile(form, null);
+        } catch (CompilerException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new CompilerException(String.valueOf(RT.FILE.get()), formLine(form), t);
+        }
         if (node instanceof TopFrameNode tf && CompiledFn.containsLoop(tf.body)) {
             FnMethod[] fixed = new FnMethod[21];
             ValType[] slotHints = new ValType[tf.maxSlots];
@@ -422,7 +446,16 @@ public final class Compiler {
             for (ISeq it = args; it != null; it = it.next()) {
                 callArgs[idx++] = it.first();
             }
-            return preserveLine(form, macroFn.applyTo(callArgs));
+            try {
+                return preserveLine(form, macroFn.applyTo(callArgs));
+            } catch (clojure.lang.ArityException ae) {
+                String mName = macroFn.getName();
+                String fqName = v.ns.name + "/" + v.sym.name;
+                if (ae.actual >= 2 && (ae.name.equals(mName) || ae.name.equals(fqName) || ae.name.equals(v.sym.name))) {
+                    throw new clojure.lang.ArityException(ae.actual - 2, fqName, ae.getCause());
+                }
+                throw ae;
+            }
         }
 
         // Interop sugar macroexpansion:
@@ -470,9 +503,15 @@ public final class Compiler {
         }
         boolean hasComplex = false;
         for (int i = 0; i < bindings.count(); i += 2) {
-            if (!(bindings.nth(i) instanceof Symbol)) {
+            Object b = bindings.nth(i);
+            if (b instanceof Symbol sym) {
+                if (sym.ns != null) {
+                    throw new clojure.lang.ExceptionInfo(
+                            "Call to clojure.core/let did not conform to spec.",
+                            PersistentHashMap.EMPTY);
+                }
+            } else {
                 hasComplex = true;
-                break;
             }
         }
         if (!hasComplex) return bindings;
@@ -486,6 +525,11 @@ public final class Compiler {
 
     private static void destructurePair(Object bform, Object init, List<Object> out) {
         if (bform instanceof Symbol sym) {
+            if (sym.ns != null) {
+                throw new clojure.lang.ExceptionInfo(
+                        "Call to clojure.core/let did not conform to spec.",
+                        PersistentHashMap.EMPTY);
+            }
             out.add(sym);
             out.add(init);
         } else if (bform instanceof PersistentVector vec) {
@@ -556,9 +600,11 @@ public final class Compiler {
                         Object item = ks.first();
                         String itemNs;
                         String itemName;
+                        PersistentHashMap itemMeta = null;
                         if (item instanceof Symbol sy) {
                             itemNs = sy.ns != null ? sy.ns : defaultNs;
                             itemName = sy.name;
+                            itemMeta = sy.meta();
                         } else if (item instanceof Keyword ikw) {
                             itemNs = ikw.getNamespace() != null ? ikw.getNamespace() : defaultNs;
                             itemName = ikw.getName();
@@ -567,6 +613,7 @@ public final class Compiler {
                             itemName = RT.name(item);
                         }
                         Symbol localSym = Symbol.intern(itemName);
+                        if (itemMeta != null) localSym = (Symbol) localSym.withMeta(itemMeta);
                         Keyword lookupKw = Keyword.intern(itemNs, itemName);
                         boolean hasDef = hasOrDefault(orMap, localSym);
                         Object defaultExpr = hasDef ? getOrDefault(orMap, localSym) : null;
@@ -580,6 +627,7 @@ public final class Compiler {
                         String itemName = (item instanceof Symbol sy) ? sy.name : RT.name(item);
                         String lookupStr = itemNs != null ? (itemNs + "/" + itemName) : itemName;
                         Symbol localSym = Symbol.intern(itemName);
+                        if (item instanceof Symbol sy && sy.meta() != null) localSym = (Symbol) localSym.withMeta(sy.meta());
                         boolean hasDef = hasOrDefault(orMap, localSym);
                         Object defaultExpr = hasDef ? getOrDefault(orMap, localSym) : null;
                         out.add(localSym);
@@ -590,6 +638,7 @@ public final class Compiler {
                         Symbol sym = (Symbol) syms.first();
                         String lookupNs = sym.ns != null ? sym.ns : defaultNs;
                         Symbol localSym = Symbol.intern(sym.name);
+                        if (sym.meta() != null) localSym = (Symbol) localSym.withMeta(sym.meta());
                         Symbol lookupSym = Symbol.intern(lookupNs, sym.name);
                         boolean hasDef = hasOrDefault(orMap, localSym);
                         Object defaultExpr = hasDef ? getOrDefault(orMap, localSym) : null;
@@ -598,6 +647,10 @@ public final class Compiler {
                     }
                 }
             }
+        } else if (bform instanceof Keyword) {
+            throw new clojure.lang.ExceptionInfo(
+                    "Call to clojure.core/let did not conform to spec.",
+                    PersistentHashMap.EMPTY);
         } else {
             throw new IllegalArgumentException("Unsupported binding form: " + bform);
         }
@@ -818,7 +871,7 @@ public final class Compiler {
             }
 
             if (form instanceof PersistentVector pv) {
-                if (pv.count() == 0) return new ConstNode(PersistentVector.EMPTY);
+                if (pv.count() == 0) return new ConstNode(pv.meta() != null ? PersistentVector.EMPTY.withMeta(pv.meta()) : PersistentVector.EMPTY);
                 Node[] elems = new Node[pv.count()];
                 boolean allConst = true;
                 for (int i = 0; i < pv.count(); i++) {
@@ -859,7 +912,7 @@ public final class Compiler {
             }
 
             if (form instanceof PersistentHashSet ps) {
-                if (ps.count() == 0) return new ConstNode(PersistentHashSet.EMPTY);
+                if (ps.count() == 0) return new ConstNode(ps.meta() != null ? PersistentHashSet.EMPTY.withMeta(ps.meta()) : PersistentHashSet.EMPTY);
                 Node[] elems = new Node[ps.count()];
                 int i = 0;
                 boolean allConst = true;
@@ -878,7 +931,10 @@ public final class Compiler {
 
             if (form instanceof ISeq seq) {
                 ISeq s = seq.seq();
-                if (s == null) return new ConstNode(PersistentList.EMPTY);
+                if (s == null) {
+                    PersistentHashMap sm = (seq instanceof IMeta im) ? im.meta() : null;
+                    return new ConstNode(sm != null ? PersistentList.EMPTY.withMeta(sm) : PersistentList.EMPTY);
+                }
                 return compileSeq(s, scope, inTail, directDefVar);
             }
 
@@ -908,6 +964,9 @@ public final class Compiler {
             Namespace ns = RT.currentNS();
             Object mapped = ns.getMapping(sym);
             if (mapped instanceof Var v) {
+                if (v.isMacro()) {
+                    throw new RuntimeException("Can't take value of a macro: " + v + locSuffix());
+                }
                 return new VarRefNode(v, symHint);
             }
             if (mapped instanceof Class<?> c) {
@@ -919,6 +978,9 @@ public final class Compiler {
             }
             Var v = lookupVar(ns, sym, false);
             if (v != null) {
+                if (v.isMacro()) {
+                    throw new RuntimeException("Can't take value of a macro: " + v + locSuffix());
+                }
                 return new VarRefNode(v, symHint);
             }
             throw new RuntimeException("Unable to resolve symbol: " + sym + " in this context (" + ns.name + ")" + locSuffix());
@@ -930,6 +992,12 @@ public final class Compiler {
             if (targetNs != null) {
                 Object mapped = targetNs.getMapping(Symbol.intern(sym.name));
                 if (mapped instanceof Var v) {
+                    if (v.ns != cur && !v.isPublic()) {
+                        throw new IllegalStateException("var: " + v + " is not public" + locSuffix());
+                    }
+                    if (v.isMacro()) {
+                        throw new RuntimeException("Can't take value of a macro: " + v + locSuffix());
+                    }
                     return new VarRefNode(v, symHint);
                 }
             }
@@ -952,7 +1020,7 @@ public final class Compiler {
                 if (paramTags != null || Interop.hasStaticMethod(cls, sym.name)) {
                     return new ConstNode(Interop.createStaticMethodFn(cls, sym.name, paramTags));
                 }
-                throw new RuntimeException("No such field or method: " + sym + " on class " + cls.getName() + locSuffix());
+                throw new RuntimeException("No matching static method or field: " + sym + " on class " + cls.getName() + locSuffix());
             }
             // Auto-load built-in standard library namespace if not yet initialized
             if (StdLib.ensureLoaded(sym.ns)) {
@@ -996,6 +1064,11 @@ public final class Compiler {
             if (sym.ns == null) {
                 switch (sym.name) {
                     case "quote" -> {
+                        if (RT.count(args) != 1) {
+                            throw new clojure.lang.ExceptionInfo(
+                                    "Wrong number of args to quote",
+                                    PersistentHashMap.create(Keyword.intern("form"), s));
+                        }
                         return new ConstNode(RT.first(args));
                     }
                     case "def" -> {
@@ -1241,7 +1314,10 @@ public final class Compiler {
             cfn.setOwnerVar(v);
         }
         Node metaNode = compileDynamicMeta(symMeta, scope);
-        PersistentHashMap meta = v.meta()
+        PersistentHashMap baseMeta = (initNode != null)
+                ? (symMeta != null ? symMeta : PersistentHashMap.EMPTY)
+                : v.meta();
+        PersistentHashMap meta = baseMeta
                 .assoc(Keyword.intern("ns"), ns)
                 .assoc(Keyword.intern("name"), sym.withMeta(null));
         if (doc != null) {
@@ -1253,8 +1329,9 @@ public final class Compiler {
         if (fileObj != null && (symMeta == null || !symMeta.containsKey(FILE_KW))) {
             meta = meta.assoc(FILE_KW, fileObj.toString());
         }
-        v.setMeta(applyElideMeta(meta));
-        return new DefNode(v, initNode, metaNode);
+        PersistentHashMap finalMeta = applyElideMeta(meta);
+        v.setMeta(finalMeta);
+        return new DefNode(v, initNode, metaNode, initNode != null ? finalMeta : null);
     }
 
     private static Node compileIf(ISeq args, Scope scope, boolean inTail) {
@@ -2285,18 +2362,87 @@ public final class Compiler {
         Node defaultNode = hasDefault ? compile(RT.nth(args, 2), scope, inTail) : null;
 
         Map<RT.EquivKey, Node> table = new HashMap<>();
+        boolean allInts = true;
+        boolean hasAnyTest = false;
+        boolean hasHashCollision = false;
+        Set<Integer> seenHashes = new HashSet<>();
         for (int i = 0; i < pairs.count(); i += 2) {
             Object k = pairs.nth(i);
             Node vNode = compile(pairs.nth(i + 1), scope, inTail);
             if (k instanceof ISeq ks && !Symbol.intern("quote").equals(ks.first())) {
                 for (ISeq s = ks; s != null; s = s.next()) {
-                    table.put(new RT.EquivKey(s.first()), vNode);
+                    Object tk = s.first();
+                    RT.EquivKey ek = new RT.EquivKey(tk);
+                    if (table.containsKey(ek)) {
+                        throw new IllegalArgumentException("Duplicate case test constant: " + RT.printString(tk));
+                    }
+                    table.put(ek, vNode);
+                    hasAnyTest = true;
+                    if (!(tk instanceof Integer || tk instanceof Short || tk instanceof Byte
+                            || (tk instanceof Long l && l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE))) {
+                        allInts = false;
+                    }
+                    if (!seenHashes.add(Objects.hashCode(tk))) hasHashCollision = true;
                 }
             } else {
-                table.put(new RT.EquivKey(k), vNode);
+                RT.EquivKey ek = new RT.EquivKey(k);
+                if (table.containsKey(ek)) {
+                    throw new IllegalArgumentException("Duplicate case test constant: " + RT.printString(k));
+                }
+                table.put(ek, vNode);
+                hasAnyTest = true;
+                if (!(k instanceof Integer || k instanceof Short || k instanceof Byte
+                        || (k instanceof Long l && l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE))) {
+                    allInts = false;
+                }
+                if (!seenHashes.add(Objects.hashCode(k))) hasHashCollision = true;
+            }
+        }
+        if (hasAnyTest && RT.truthy(RT.WARN_ON_REFLECTION.deref())) {
+            String srcFile = currentSourceFile();
+            Integer ln = CURRENT_LINE.get();
+            int lineNum = ln != null ? ln : 0;
+            if (allInts && !isPrimitiveIntLikeExpr(exprNode)) {
+                warnToErr("Performance warning, " + srcFile + ":" + lineNum
+                        + " - case has int tests, but tested expression is not primitive.");
+            }
+            if (hasHashCollision) {
+                warnToErr("Performance warning, " + srcFile + ":" + lineNum
+                        + " - hash collision of some case test constants; if selected, those entries will be tested sequentially.");
             }
         }
         return new CaseNode(exprNode, table, hasDefault, defaultNode);
+    }
+
+    private static boolean isPrimitiveIntLikeExpr(Node expr) {
+        if (expr instanceof ConstNode cn) {
+            return cn.isLong || cn.val instanceof Integer || cn.val instanceof Short
+                    || cn.val instanceof Byte || cn.val instanceof Character;
+        }
+        if (expr instanceof LocalNode ln) {
+            return ln.hint == ValType.LONG;
+        }
+        return expr instanceof LongCastNode || expr instanceof Add2Node || expr instanceof Sub2Node
+                || expr instanceof Mul2Node || expr instanceof IncNode || expr instanceof DecNode
+                || expr instanceof UncheckedAdd2Node || expr instanceof UncheckedSub2Node
+                || expr instanceof UncheckedMul2Node || expr instanceof UncheckedIncNode
+                || expr instanceof UncheckedDecNode || expr instanceof BitOp2Node
+                || expr instanceof BitNotNode || expr instanceof AlengthNode || expr instanceof CountNode;
+    }
+
+    private static void warnToErr(String msg) {
+        Object errOut = RT.ERR.deref();
+        if (errOut instanceof java.io.PrintWriter pw) {
+            pw.println(msg);
+            pw.flush();
+        } else if (errOut instanceof java.io.Writer w) {
+            try {
+                w.write(msg + "\n");
+                w.flush();
+            } catch (java.io.IOException ignored) {}
+        } else {
+            System.err.println(msg);
+        }
     }
 
     // ========================================================================
@@ -2384,14 +2530,20 @@ public final class Compiler {
         public final Var var;
         public final Node init;
         public final Node metaNode;
-        public DefNode(Var var, Node init) { this(var, init, null); }
-        public DefNode(Var var, Node init, Node metaNode) {
+        public final PersistentHashMap resetMeta;
+        public DefNode(Var var, Node init) { this(var, init, null, null); }
+        public DefNode(Var var, Node init, Node metaNode) { this(var, init, metaNode, null); }
+        public DefNode(Var var, Node init, Node metaNode, PersistentHashMap resetMeta) {
             this.var = var;
             this.init = init;
             this.metaNode = metaNode;
+            this.resetMeta = resetMeta;
         }
         @Override
         public Object eval(Object[] frame) {
+            if (resetMeta != null) {
+                var.setMeta(resetMeta);
+            }
             if (init != null) {
                 Object val = init.eval(frame);
                 if (val instanceof CompiledFn cfn) {
@@ -3364,6 +3516,14 @@ public final class Compiler {
                 }
             }
             return invokeInterpretedVarargs(args);
+        }
+
+        @Override
+        protected RuntimeException arityError(int actual) {
+            String fnName = (ownerVar__ != null)
+                    ? (ownerVar__.ns.name + "/" + ownerVar__.sym.name)
+                    : getName();
+            return new clojure.lang.ArityException(actual, fnName);
         }
 
         @Override public String getName() { return name__; }

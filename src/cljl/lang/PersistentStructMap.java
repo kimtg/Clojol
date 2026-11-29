@@ -120,6 +120,13 @@ public final class PersistentStructMap extends clojure.lang.PersistentStructMap
     }
 
     @Override
+    public IMapEntry entryAt(Object key) {
+        Integer idx = def.keyMap.get(new RT.EquivKey(key));
+        if (idx != null) return new PersistentHashMap.MapEntry(def.keyArray[idx], vals[idx]);
+        return ext.entryAt(key);
+    }
+
+    @Override
     public IPersistentMap assoc(Object key, Object val) {
         Integer idx = def.keyMap.get(new RT.EquivKey(key));
         if (idx != null) {

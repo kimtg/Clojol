@@ -642,6 +642,11 @@ public final class StdLib {
                                          (throw (IllegalArgumentException.
                                                   (str "Cannot open <" (pr-str x) "> as an OutputStream."))))})
                 (extend-protocol IOFactory
+                  nil
+                  (make-reader [x _] (throw (IllegalArgumentException. (str "Cannot open <" (pr-str x) "> as a Reader."))))
+                  (make-writer [x _] (throw (IllegalArgumentException. (str "Cannot open <" (pr-str x) "> as a Writer."))))
+                  (make-input-stream [x _] (throw (IllegalArgumentException. (str "Cannot open <" (pr-str x) "> as an InputStream."))))
+                  (make-output-stream [x _] (throw (IllegalArgumentException. (str "Cannot open <" (pr-str x) "> as an OutputStream."))))
                   Object
                   (make-reader [x opts] (__open-reader x opts))
                   (make-writer [x opts] (__open-writer x opts))
@@ -655,6 +660,9 @@ public final class StdLib {
                   (make-reader x (when (seq opts) (apply hash-map opts))))
                 (defn writer [x & opts]
                   (make-writer x (when (seq opts) (apply hash-map opts))))
+                (def ^:private byte-array-type (class (make-array Byte/TYPE 0)))
+                (doseq [v [#'as-file #'as-url #'make-reader #'make-writer #'make-input-stream #'make-output-stream]]
+                  (alter-meta! v assoc :added "1.2"))
                 """, "clojure/java/io.clj");
         } finally {
             Var.popThreadBindings();
@@ -716,6 +724,9 @@ public final class StdLib {
                 if (in instanceof byte[] bytes) {
                     if (out instanceof OutputStream os) {
                         os.write(bytes);
+                    } else if (out instanceof Writer w) {
+                        w.write(new String(bytes, StandardCharsets.UTF_8));
+                        w.flush();
                     } else {
                         try (OutputStream os = openOutputStream(out, false)) { os.write(bytes); }
                     }
@@ -730,6 +741,19 @@ public final class StdLib {
                         try (java.io.Reader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) { r.transferTo(w); w.flush(); }
                     } else {
                         try (OutputStream os = openOutputStream(out, false)) { Files.copy(f.toPath(), os); }
+                    }
+                    return null;
+                }
+                if (in instanceof char[] chars) {
+                    if (out instanceof Writer w) {
+                        w.write(chars);
+                        w.flush();
+                    } else if (out instanceof OutputStream os) {
+                        os.write(new String(chars).getBytes(StandardCharsets.UTF_8));
+                    } else {
+                        try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
+                            w.write(chars);
+                        }
                     }
                     return null;
                 }
@@ -763,16 +787,16 @@ public final class StdLib {
                 f -> {
                     File file = asFileImpl(f);
                     if (file != null && !file.delete()) {
-                        throw new RuntimeException(new IOException("Couldn't delete " + file));
+                        throw RT.sneakyThrow(new IOException("Couldn't delete " + file));
                     }
                     return Boolean.TRUE;
                 },
                 (f, silently) -> {
                     File file = asFileImpl(f);
-                    if (file == null) return Boolean.FALSE;
+                    if (file == null) return RT.truthy(silently) ? silently : Boolean.FALSE;
                     if (!file.delete()) {
-                        if (RT.truthy(silently)) return Boolean.FALSE;
-                        throw new RuntimeException(new IOException("Couldn't delete " + file));
+                        if (RT.truthy(silently)) return silently;
+                        throw RT.sneakyThrow(new IOException("Couldn't delete " + file));
                     }
                     return Boolean.TRUE;
                 }));
@@ -790,19 +814,26 @@ public final class StdLib {
         if (x == null) return null;
         if (x instanceof File f) return f;
         if (x instanceof Path p) return p.toFile();
-        if (x instanceof URI u) return new File(u);
-        if (x instanceof URL url) {
-            try {
-                return new File(url.toURI());
-            } catch (Exception e) {
-                return new File(url.getPath());
+        if (x instanceof URI u) {
+            if (!"file".equals(u.getScheme())) {
+                throw new IllegalArgumentException("Not a file: " + u);
             }
+            if (u.isOpaque()) {
+                return new File(java.net.URLDecoder.decode(u.getSchemeSpecificPart(), StandardCharsets.UTF_8));
+            }
+            return new File(u);
         }
-        String s = x.toString();
-        if (s.startsWith("file:")) {
-            try { return new File(URI.create(s)); } catch (Exception ignored) {}
+        if (x instanceof URL url) {
+            if (!"file".equals(url.getProtocol())) {
+                throw new IllegalArgumentException("Not a file: " + url);
+            }
+            String p = url.getPath();
+            return new File(java.net.URLDecoder.decode(p.replace("+", "%2B"), StandardCharsets.UTF_8));
         }
-        return new File(s);
+        if (x instanceof String s) {
+            return new File(s);
+        }
+        throw new IllegalArgumentException("Cannot coerce " + x.getClass().getName() + " to File: " + x);
     }
 
     private static URL asUrlImpl(Object x) {
@@ -830,18 +861,20 @@ public final class StdLib {
         if (x instanceof InputStream is) return is instanceof BufferedInputStream ? is : new BufferedInputStream(is);
         if (x instanceof java.net.Socket sock) return new BufferedInputStream(sock.getInputStream());
         if (x instanceof java.nio.channels.ReadableByteChannel ch) return new BufferedInputStream(java.nio.channels.Channels.newInputStream(ch));
-        if (x instanceof byte[] bytes) return new ByteArrayInputStream(bytes);
+        if (x instanceof byte[] bytes) return new BufferedInputStream(new ByteArrayInputStream(bytes));
         if (x instanceof File f) return new BufferedInputStream(new FileInputStream(f));
         if (x instanceof Path p) return new BufferedInputStream(Files.newInputStream(p));
         if (x instanceof URL u) return new BufferedInputStream(u.openStream());
         if (x instanceof URI u) return new BufferedInputStream(u.toURL().openStream());
-        String s = x.toString();
-        try {
-            if (s.contains("://") || s.startsWith("file:") || s.startsWith("jar:")) {
-                return new BufferedInputStream(URI.create(s).toURL().openStream());
-            }
-        } catch (Exception ignored) {}
-        return new BufferedInputStream(new FileInputStream(s));
+        if (x instanceof String s) {
+            try {
+                if (s.contains("://") || s.startsWith("file:") || s.startsWith("jar:")) {
+                    return new BufferedInputStream(URI.create(s).toURL().openStream());
+                }
+            } catch (Exception ignored) {}
+            return new BufferedInputStream(new FileInputStream(s));
+        }
+        throw new IllegalArgumentException("Cannot open <" + x + "> as an InputStream.");
     }
 
     private static OutputStream openOutputStream(Object x, boolean append) throws IOException {
@@ -850,8 +883,11 @@ public final class StdLib {
         if (x instanceof java.nio.channels.WritableByteChannel ch) return new BufferedOutputStream(java.nio.channels.Channels.newOutputStream(ch));
         if (x instanceof File f) return new BufferedOutputStream(new FileOutputStream(f, append));
         if (x instanceof Path p) return new BufferedOutputStream(new FileOutputStream(p.toFile(), append));
-        File f = asFileImpl(x);
-        return new BufferedOutputStream(new FileOutputStream(f, append));
+        if (x instanceof String || x instanceof URI || x instanceof URL) {
+            File f = asFileImpl(x);
+            return new BufferedOutputStream(new FileOutputStream(f, append));
+        }
+        throw new IllegalArgumentException("Cannot open <" + x + "> as an OutputStream.");
     }
 
     private static synchronized void initTest() {
@@ -1003,7 +1039,8 @@ public final class StdLib {
 
         ns.internMacro("deftest", Fn.ofVarargs("deftest", args -> {
             Symbol name = (Symbol) args[0];
-            Symbol named = name.withMeta(PersistentHashMap.EMPTY.assoc(kTest, Boolean.TRUE));
+            PersistentHashMap baseMeta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
+            Symbol named = name.withMeta(baseMeta.assoc(kTest, Boolean.TRUE));
             List<Object> body = new ArrayList<>();
             body.add(Symbol.intern("do"));
             for (int i = 1; i < args.length; i++) body.add(args[i]);
@@ -1013,7 +1050,8 @@ public final class StdLib {
 
         ns.internMacro("deftest-", Fn.ofVarargs("deftest-", args -> {
             Symbol name = (Symbol) args[0];
-            Symbol named = name.withMeta(PersistentHashMap.EMPTY.assoc(kTest, Boolean.TRUE).assoc(Keyword.intern("private"), Boolean.TRUE));
+            PersistentHashMap baseMeta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
+            Symbol named = name.withMeta(baseMeta.assoc(kTest, Boolean.TRUE).assoc(Keyword.intern("private"), Boolean.TRUE));
             List<Object> body = new ArrayList<>();
             body.add(Symbol.intern("do"));
             for (int i = 1; i < args.length; i++) body.add(args[i]);
@@ -1091,6 +1129,19 @@ public final class StdLib {
             PersistentHashMap curMeta = cur.meta() != null ? cur.meta() : PersistentHashMap.EMPTY;
             cur.resetMeta(curMeta.assoc(metaKey, PersistentVector.create(fns)));
             return null;
+        }));
+
+        ns.intern("stacktrace-file-and-line", Fn.of1("stacktrace-file-and-line", stObj -> {
+            StackTraceElement[] st = (stObj instanceof StackTraceElement[] arr) ? arr : new StackTraceElement[0];
+            if (st.length > 0 && st[0] != null) {
+                StackTraceElement s = st[0];
+                return PersistentHashMap.create(
+                        Keyword.intern("file"), s.getFileName(),
+                        Keyword.intern("line"), (long) s.getLineNumber());
+            }
+            return PersistentHashMap.create(
+                    Keyword.intern("file"), null,
+                    Keyword.intern("line"), null);
         }));
 
         ns.intern("file-and-line", Fn.of2("file-and-line", (exObj, depthObj) -> {
@@ -1332,6 +1383,12 @@ public final class StdLib {
 
         ns.intern("run-test-var", Fn.of1("run-test-var", vObj -> {
             Var v = (Var) vObj;
+            if (v == null || v.meta() == null || v.meta().valAt(Keyword.intern("test")) == null) {
+                PrintWriter err = errWriter();
+                err.println(v + " is not a test");
+                err.flush();
+                return null;
+            }
             Atom report = new Atom(PersistentHashMap.create(
                     kTest, 0L, kPass, 0L, kFail, 0L, kError, 0L));
             Var.pushThreadBindings(Map.of(counters, report));
@@ -1355,10 +1412,25 @@ public final class StdLib {
             }
         }));
 
+        ns.intern("__run-test-sym", Fn.of2("__run-test-sym", (nsNameObj, symObj) -> {
+            Symbol sym = (Symbol) symObj;
+            Namespace resolveNs = (nsNameObj instanceof Symbol nsSym) ? Namespace.find(nsSym) : null;
+            if (resolveNs == null) resolveNs = RT.currentNS();
+            Var v = Compiler.lookupVar(resolveNs, sym, false);
+            if (v == null) {
+                PrintWriter err = errWriter();
+                err.println("Unable to resolve " + sym + " to a test function");
+                err.flush();
+                return null;
+            }
+            return ns.findInternedVar(Symbol.intern("run-test-var")).invoke(v);
+        }));
+
         ns.internMacro("run-test", Fn.of1("run-test", testSym ->
                 PersistentList.createFromArray(
-                        Symbol.intern("clojure.test", "run-test-var"),
-                        PersistentList.createFromArray(Symbol.intern("var"), testSym))));
+                        Symbol.intern("clojure.test", "__run-test-sym"),
+                        PersistentList.createFromArray(Symbol.intern("quote"), RT.currentNS().name),
+                        PersistentList.createFromArray(Symbol.intern("quote"), testSym))));
 
         ns.intern("run-tests", Fn.ofVarargs("run-tests", args -> {
             List<Namespace> targets = new ArrayList<>();
@@ -1429,8 +1501,12 @@ public final class StdLib {
         }));
 
         ns.intern("dir-fn", Fn.of1("dir-fn", nsSym -> {
-            Namespace target = nsSym instanceof Namespace n ? n : Namespace.find((Symbol) nsSym);
-            if (target == null) return PersistentList.EMPTY;
+            Namespace target = nsSym instanceof Namespace n ? n : null;
+            if (target == null && nsSym instanceof Symbol s) {
+                target = RT.currentNS().lookupAlias(s);
+                if (target == null) target = Namespace.find(s);
+            }
+            if (target == null) throw new RuntimeException("No namespace: " + nsSym + " found");
             List<Symbol> syms = new ArrayList<>();
             for (Map.Entry<Symbol, Object> e : target.getMappings().entrySet()) {
                 if (e.getValue() instanceof Var v && v.ns == target) {
@@ -1492,6 +1568,10 @@ public final class StdLib {
         });
 
         ns.intern("source-fn", Fn.of1("source-fn", sym -> {
+            Object re = RT.READ_EVAL.deref();
+            if (!(re instanceof Boolean)) {
+                throw new IllegalStateException("Var clojure.core/*read-eval* is " + re + ", reading disabled");
+            }
             Var v = resolveVarForRepl(sym);
             if (v == null) return null;
             Object fileObj = v.meta().valAt(Keyword.intern("file"));

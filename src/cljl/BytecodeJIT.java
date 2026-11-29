@@ -5992,6 +5992,13 @@ public final class BytecodeJIT {
             if (node instanceof DefNode dn) {
                 loadConstObj(dn.var);
                 checkcast("cljl/Var");
+                if (dn.resetMeta != null) {
+                    dup();
+                    loadConstObj(dn.resetMeta);
+                    checkcast("cljl/lang/PersistentHashMap");
+                    invokevirtual("cljl/Var", "setMeta", "(Lcljl/lang/PersistentHashMap;)Lcljl/Var;", 2, 1);
+                    pop();
+                }
                 if (dn.init != null) {
                     dup();
                     emitBoxed(dn.init);

@@ -290,6 +290,10 @@ public final class Var extends clojure.lang.Var implements IRef, IMeta, IReferen
         validate(val);
         Object old = this.root;
         this.root = val;
+        if (this.macro) {
+            this.macro = false;
+            this.meta = this.meta.without(Keyword.intern("macro"));
+        }
         refreshFastRoot();
         updateCoreRedefStatus();
         notifyWatches(old == UNBOUND ? getUnbound() : old, val);

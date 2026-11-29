@@ -312,20 +312,23 @@ public final class Core {
             name = s;
             idx++;
         }
+        if (idx >= args.length) {
+            throw new clojure.lang.ExceptionInfo("Call to clojure.core/fn did not conform to spec.", PersistentHashMap.EMPTY);
+        }
         List<Object> out = new ArrayList<>(args.length + 1);
         out.add(fnStar);
         if (name != null) out.add(name);
-        if (idx < args.length && args[idx] instanceof PersistentVector rawParams) {
+        if (args[idx] instanceof PersistentVector rawParams) {
             List<Object> body = new ArrayList<>();
             for (int i = idx + 1; i < args.length; i++) body.add(args[i]);
             ISeq expanded = expandFnArity(rawParams, PersistentList.create(body));
             for (ISeq s = expanded; s != null; s = s.next()) out.add(s.first());
         } else {
             for (int i = idx; i < args.length; i++) {
-                if (args[i] instanceof ISeq clause && clause.first() instanceof PersistentVector rawParams) {
+                if (args[i] instanceof ISeq clause && clause.seq() != null && clause.first() instanceof PersistentVector rawParams) {
                     out.add(expandFnArity(rawParams, clause.next()));
                 } else {
-                    out.add(args[i]);
+                    throw new clojure.lang.ExceptionInfo("Call to clojure.core/fn did not conform to spec.", PersistentHashMap.EMPTY);
                 }
             }
         }
@@ -1513,7 +1516,12 @@ public final class Core {
         def(ns, "hash-set", new CoreFnV(29, "hash-set"));
         def(ns, "set", new CoreFn1(87, "set"));
 
-        def(ns, "into", new CoreFn23(52, 8, "into"));
+        def(ns, "into", new Fn.NamedFn("into") {
+            @Override public Object invoke() { return PersistentVector.EMPTY; }
+            @Override public Object invoke(Object to) { return to; }
+            @Override public Object invoke(Object to, Object from) { return intoImpl(to, null, from); }
+            @Override public Object invoke(Object to, Object xform, Object from) { return intoImpl(to, (Fn) xform, from); }
+        });
 
         def(ns, "get", new CoreFn23(53, 9, "get"));
         def(ns, "get-in", new CoreFn23(54, 10, "get-in"));
@@ -1906,7 +1914,37 @@ public final class Core {
             }
         });
         def(ns, "slurp", new CoreFnV(46, "slurp"));
-        def(ns, "spit", new CoreFn2(71, "spit"));
+        def(ns, "spit", new Fn.NamedFn("spit") {
+            @Override public Object invoke(Object f, Object content) {
+                return spitImpl(f, content, null);
+            }
+            @Override public Object invokeVarargs(Object[] args) {
+                if (args.length < 2) throw new clojure.lang.ArityException(args.length, "spit");
+                Object f = args[0];
+                Object content = args[1];
+                PersistentHashMap opts = null;
+                if (args.length > 2) {
+                    PersistentHashMap.TransientHashMap tm = PersistentHashMap.EMPTY.asTransient();
+                    for (int i = 2; i + 1 < args.length; i += 2) {
+                        tm = tm.assoc(args[i], args[i + 1]);
+                    }
+                    opts = tm.persistent();
+                }
+                return spitImpl(f, content, opts);
+            }
+        });
+    }
+
+    private static Object spitImpl(Object f, Object content, PersistentHashMap opts) {
+        StdLib.ensureLoaded("clojure.java.io");
+        Namespace ioNs = Namespace.find("clojure.java.io");
+        Fn makeWriter = (Fn) ioNs.findInternedVar(Symbol.intern("make-writer")).deref();
+        try (Writer w = (Writer) makeWriter.invoke(f, opts)) {
+            w.write(String.valueOf(content));
+            return null;
+        } catch (IOException e) {
+            throw RT.sneakyThrow(e);
+        }
     }
 
     private static String slurpImpl(Object f, Charset charset) {
@@ -1937,6 +1975,7 @@ public final class Core {
                 }
             }
             if (f instanceof byte[] bytes) return new String(bytes, charset);
+            if (f instanceof char[] chars) return new String(chars);
             if (f instanceof java.io.Reader r) {
                 StringBuilder sb = new StringBuilder();
                 char[] buf = new char[4096];
@@ -2188,6 +2227,7 @@ public final class Core {
         printDocVar.setMeta(PersistentHashMap.EMPTY
                 .assoc(Keyword.intern("ns"), ns)
                 .assoc(Keyword.intern("name"), Symbol.intern("print-doc"))
+                .assoc(Keyword.intern("added"), "1.0")
                 .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(
                         PersistentVector.createOwning(Symbol.intern("m"))))
                 .assoc(Keyword.intern("doc"), "Prints documentation for a var, namespace, symbol, or metadata map."));
@@ -2200,6 +2240,17 @@ public final class Core {
             return;
         }
         Keyword privKw = Keyword.intern("private");
+        if (only != null) {
+            for (Symbol reqSym : only) {
+                Object obj = target.getMappings().get(reqSym);
+                if (!(obj instanceof Var v) || v.ns != target) {
+                    throw new IllegalAccessError(reqSym + " does not exist");
+                }
+                if (RT.truthy(v.meta().valAt(privKw))) {
+                    throw new IllegalAccessError(reqSym + " is not public");
+                }
+            }
+        }
         for (Map.Entry<Symbol, Object> e : target.getMappings().entrySet()) {
             if (e.getValue() instanceof Var v && v.ns == target) {
                 if (RT.truthy(v.meta().valAt(privKw))) continue;
@@ -2649,6 +2700,7 @@ public final class Core {
         docVar.setMeta(docVar.meta()
                 .assoc(Keyword.intern("ns"), ns)
                 .assoc(Keyword.intern("name"), Symbol.intern("doc"))
+                .assoc(Keyword.intern("added"), "1.0")
                 .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(
                         PersistentVector.createOwning(Symbol.intern("name"))))
                 .assoc(Keyword.intern("doc"), "Prints documentation for a var or special form given its name"));
@@ -2900,7 +2952,11 @@ public final class Core {
                 return null;
             }
             if (sym.ns == null) {
-                Namespace foundNs = Namespace.find(sym);
+                Namespace foundNs = RT.currentNS().lookupAlias(sym);
+                if (foundNs == null) foundNs = Namespace.find(sym);
+                if (foundNs == null && StdLib.ensureLoaded(sym.name)) {
+                    foundNs = Namespace.find(sym);
+                }
                 if (foundNs != null) {
                     printNamespaceDoc(foundNs);
                 }
@@ -2964,6 +3020,7 @@ public final class Core {
     }
 
     private static PersistentHashMap specialFormMeta(String name) {
+        if ("catch".equals(name) || "finally".equals(name)) name = "try";
         String doc = switch (name) {
             case "def" -> "Creates and interns a global var with the name of symbol in the current namespace.";
             case "if" -> "Evaluates test. If not nil or false, evaluates and yields then, otherwise else or nil.";
@@ -4137,7 +4194,7 @@ public final class Core {
             case 80: {
                 Object alias = _a; Object targetNsSym = _b;
             Namespace target = Namespace.find((Symbol) targetNsSym);
-            if (target == null) throw new RuntimeException("No namespace: " + targetNsSym);
+            if (target == null) throw new RuntimeException("No namespace: " + targetNsSym + " found");
             RT.currentNS().addAlias((Symbol) alias, target);
             return null;
         
@@ -4286,7 +4343,7 @@ public final class Core {
             case 4: {
                 Object[] args = _args;
             if (args.length == 0) throw new IllegalArgumentException("Wrong number of args (0) passed to: /");
-            if (args.length == 1) return Numbers.divide(1L, args[0]);
+            if (args.length == 1) return Numbers.divide(Long.valueOf(1L), args[0]);
             Object acc = args[0];
             for (int i = 1; i < args.length; i++) acc = Numbers.divide(acc, args[i]);
             return acc;
@@ -4884,12 +4941,14 @@ public final class Core {
         switch (_id) {
             case 64: {
                 Object[] args = _args;
+            if (args.length == 0) throw new IllegalArgumentException("require requires at least 1 argument");
             processLibSpecs(args, false);
             return null;
         
             }
             case 65: {
                 Object[] args = _args;
+            if (args.length == 0) throw new IllegalArgumentException("use requires at least 1 argument");
             processLibSpecs(args, true);
             return null;
         
@@ -5571,6 +5630,9 @@ public final class Core {
                 body.add(doSym);
                 for (int i = 1; i < args.length; i++) body.add(args[i]);
                 return PersistentList.create(body);
+            }
+            if ((bindings.count() & 1) != 0) {
+                throw new IllegalArgumentException("with-open requires an even number of forms in binding vector");
             }
             Object sym = bindings.nth(0);
             Object init = bindings.nth(1);

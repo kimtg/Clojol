@@ -175,6 +175,9 @@ public final class RT {
     public static void print(Object x, java.io.Writer w) throws IOException {
         w.write(cljl.RT.printString(x));
     }
+    public static java.net.URL toUrl(java.io.File f) throws java.net.MalformedURLException {
+        return f.toURI().toURL();
+    }
     public static Class<?> classForName(String name) throws ClassNotFoundException {
         return cljl.RT.classForName(name);
     }

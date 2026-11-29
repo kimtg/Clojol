@@ -123,7 +123,7 @@ public final class MultiFn extends clojure.lang.MultiFn implements IObj {
             for (ISeq it = s.seq(); it != null; it = it.next()) {
                 Object zKey = it.first();
                 Object z = zKey == NULL_KEY ? null : zKey;
-                if (isPreferred(z, y, visited)) return true;
+                if (isA(y, z) || isPreferred(z, y, visited)) return true;
             }
         }
         // Check parents of x in hierarchy (and Java supertypes if Class)

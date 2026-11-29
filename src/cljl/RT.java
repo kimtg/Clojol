@@ -53,6 +53,7 @@ public final class RT {
     public static final Var READER_RESOLVER = CLOJURE_NS.intern(Symbol.intern("*reader-resolver*")).bindRoot(null).setDynamic();
     public static final Var SUPPRESS_READ = CLOJURE_NS.intern(Symbol.intern("*suppress-read*")).bindRoot(Boolean.FALSE).setDynamic();
     public static final Var PRINT_NAMESPACE_MAPS = CLOJURE_NS.intern(Symbol.intern("*print-namespace-maps*")).bindRoot(Boolean.FALSE).setDynamic();
+    public static final Var PRINT_INITIALIZED = CLOJURE_NS.intern(Symbol.intern("print-initialized")).bindRoot(Boolean.TRUE).setDynamic();
     public static final Var FLUSH_ON_NEWLINE = CLOJURE_NS.intern(Symbol.intern("*flush-on-newline*")).bindRoot(Boolean.TRUE).setDynamic();
     public static final Var REPL = CLOJURE_NS.intern(Symbol.intern("*repl*")).bindRoot(Boolean.FALSE).setDynamic();
     public static final Var SOURCE_PATH = CLOJURE_NS.intern(Symbol.intern("*source-path*")).bindRoot("NO_SOURCE_PATH").setDynamic();
@@ -318,7 +319,8 @@ public final class RT {
         return mixCollectionHash(hash, n);
     }
 
-    public static final class EquivKey {
+    public static final class EquivKey implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
         public final Object val;
         private final int hash;
 
@@ -1061,15 +1063,17 @@ public final class RT {
     public static void print(Object x, StringBuilder sb, boolean readably) {
         int maxLen = PRINT_LENGTH.get() instanceof Number n ? n.intValue() : -1;
         int maxLevel = PRINT_LEVEL.get() instanceof Number n ? n.intValue() : -1;
-        boolean printMeta = truthy(PRINT_META.get()) && readably;
-        printDepth(x, sb, readably, printMeta, maxLen, maxLevel, 0);
+        boolean printDup = truthy(PRINT_DUP.get());
+        boolean effReadably = readably || printDup;
+        boolean printMeta = truthy(PRINT_META.get()) && effReadably;
+        printDepth(x, sb, effReadably, printMeta, maxLen, maxLevel, 0);
     }
 
     public static void printSimple(Object x, Writer w) {
         StringBuilder sb = new StringBuilder();
         int maxLen = PRINT_LENGTH.get() instanceof Number n ? n.intValue() : -1;
         int maxLevel = PRINT_LEVEL.get() instanceof Number n ? n.intValue() : -1;
-        boolean readably = truthy(PRINT_READABLY.get());
+        boolean readably = truthy(PRINT_READABLY.get()) || truthy(PRINT_DUP.get());
         boolean printMeta = truthy(PRINT_META.get()) && readably;
         printSimpleDepth(x, sb, readably, printMeta, maxLen, maxLevel, 0);
         try {
@@ -1163,8 +1167,12 @@ public final class RT {
             return;
         }
         if (x instanceof BigInteger bi) {
-            sb.append(bi.toString());
-            if (readably) sb.append('N');
+            if (truthy(PRINT_DUP.get())) {
+                sb.append("#=(java.math.BigInteger. \"").append(bi.toString()).append("\")");
+            } else {
+                sb.append(bi.toString());
+                if (readably) sb.append('N');
+            }
             return;
         }
         if (x instanceof Double d) {
@@ -1305,6 +1313,15 @@ public final class RT {
             sb.append(rc.splicing ? "#?@" : "#?");
             printDepth(rc.form, sb, readably, printMeta, maxLen, maxLevel, level + 1);
             return;
+        }
+        if (x instanceof Throwable t && readably) {
+            Var tmVar = CLOJURE_NS.findInternedVar(Symbol.intern("Throwable->map"));
+            if (tmVar != null && tmVar.hasRoot()) {
+                Object tmap = tmVar.invoke(t);
+                sb.append("#error ");
+                printDepth(tmap, sb, true, printMeta, maxLen, maxLevel, level + 1);
+                return;
+            }
         }
         sb.append(x.toString());
     }
