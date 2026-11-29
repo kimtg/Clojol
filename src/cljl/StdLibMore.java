@@ -576,9 +576,9 @@ public final class StdLibMore {
         })).setMacro();
         ns.intern("with-bindings", Fn.ofVarargs("with-bindings", args -> {
             List<Object> bvec = new ArrayList<>();
-            String[] dynVars = {"*ns*", "*warn-on-reflection*", "*unchecked-math*", "*data-readers*",
-                    "*default-data-reader-fn*", "*read-eval*", "*print-meta*", "*print-length*",
-                    "*print-level*", "*print-namespace-maps*", "*1", "*2", "*3", "*e"};
+            String[] dynVars = {"*ns*", "*warn-on-reflection*", "*unchecked-math*", "*math-context*",
+                    "*data-readers*", "*default-data-reader-fn*", "*read-eval*", "*print-meta*",
+                    "*print-length*", "*print-level*", "*print-namespace-maps*", "*1", "*2", "*3", "*e"};
             for (String v : dynVars) {
                 Symbol sym = Symbol.intern("clojure.core", v);
                 bvec.add(sym);

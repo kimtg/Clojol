@@ -458,6 +458,7 @@ public final class Var extends clojure.lang.Var implements IRef, IMeta, IReferen
     @Override public Object invoke(Object a, Object b, Object c, Object d) { return fn().invoke(a, b, c, d); }
     @Override public Object invokeVarargs(Object[] args) { return fn().invokeVarargs(args); }
     @Override public Object applyTo(Object[] args) { return fn().applyTo(args); }
+    @Override public Object applyTo(clojure.lang.ISeq arglist) { return fn().applyTo(arglist); }
 
     @Override
     public String getName() {

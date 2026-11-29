@@ -31,6 +31,15 @@ public final class Compiler {
     public static final Var COLUMN = Var.create(0).setDynamic();
     public static final Var SOURCE = Var.create("NO_SOURCE_FILE").setDynamic();
     public static final Var SOURCE_PATH = Var.create("NO_SOURCE_PATH").setDynamic();
+    private static final Keyword KW_ONCE = Keyword.intern("once");
+    private static final Keyword KW_DISABLE_LOCALS_CLEARING = Keyword.intern("disable-locals-clearing");
+
+    static boolean isLocalsClearingDisabled() {
+        Var v = RT.CLOJURE_NS.findInternedVar(Symbol.intern("*compiler-options*"));
+        if (v == null) return false;
+        Object opts = v.deref();
+        return opts != null && RT.truthy(RT.get(opts, KW_DISABLE_LOCALS_CLEARING));
+    }
 
     public static class CompilerException extends clojure.lang.Compiler.CompilerException {
         private static final long serialVersionUID = 1L;
@@ -1011,7 +1020,9 @@ public final class Compiler {
                         return compileRecur(args, scope, inTail);
                     }
                     case "fn*" -> {
-                        return compileFn(args, scope, false, directDefVar);
+                        boolean isOnce = RT.truthy(RT.get(sym.meta(), KW_ONCE))
+                                || (s instanceof IMeta im && RT.truthy(RT.get(im.meta(), KW_ONCE)));
+                        return compileFn(args, scope, false, directDefVar, isOnce);
                     }
                     case "defmacro*" -> {
                         return compileDefmacro(args, scope);
@@ -1428,6 +1439,10 @@ public final class Compiler {
     }
 
     private static Node compileFn(ISeq args, Scope parentScope, boolean isMacroFn, Var ownerVar) {
+        return compileFn(args, parentScope, isMacroFn, ownerVar, false);
+    }
+
+    private static Node compileFn(ISeq args, Scope parentScope, boolean isMacroFn, Var ownerVar, boolean isOnce) {
         Symbol fnName = null;
         ISeq s = args;
         if (s.first() instanceof Symbol sym) {
@@ -1448,6 +1463,7 @@ public final class Compiler {
         FnMethod[] fixedMethods = new FnMethod[23];
         FnMethod variadicMethod = null;
         boolean anyCaptures = false;
+        boolean clearingDisabled = isLocalsClearingDisabled();
 
         for (ISeq mform : methodForms) {
             FnMethod method = compileFnMethod(fnName, mform, parentScope);
@@ -1456,6 +1472,13 @@ public final class Compiler {
             }
             if (method.capturedParentSlots.length > 0) {
                 anyCaptures = true;
+            }
+            if (!clearingDisabled) {
+                if (isOnce && method.capturedLocalSlots.length > 0 && !method.hasRecur
+                        && !capturesUsedInLoop(method.body, method.capturedLocalSlots)) {
+                    method.clearCaptures = true;
+                }
+                markSingleUseLocals(method);
             }
             if (method.isVariadic) {
                 if (variadicMethod != null) {
@@ -1488,6 +1511,225 @@ public final class Compiler {
             return new ConstNode(cf);
         }
         return new FnNode(displayName, fnName != null, fixedMethods, variadicMethod, ownerVar);
+    }
+
+    private static boolean capturesUsedInLoop(Node body, int[] capturedLocalSlots) {
+        if (body == null || capturedLocalSlots == null || capturedLocalSlots.length == 0) return false;
+        Set<Integer> capSet = new HashSet<>();
+        for (int s : capturedLocalSlots) capSet.add(s);
+        return scanCapturesInLoop(body, capSet, false);
+    }
+
+    private static boolean scanCapturesInLoop(Node n, Set<Integer> capSet, boolean inLoop) {
+        if (n == null) return false;
+        if (n instanceof LocalNode ln) return inLoop && capSet.contains(ln.slot);
+        if (n instanceof FnNode fn) {
+            if (!inLoop) return false;
+            for (FnMethod fm : fn.fixedMethods) {
+                if (fm != null) {
+                    for (int ps : fm.capturedParentSlots) if (capSet.contains(ps)) return true;
+                }
+            }
+            if (fn.variadicMethod != null) {
+                for (int ps : fn.variadicMethod.capturedParentSlots) if (capSet.contains(ps)) return true;
+            }
+            return false;
+        }
+        if (n instanceof LoopNode ln) {
+            for (Node init : ln.inits) if (scanCapturesInLoop(init, capSet, inLoop)) return true;
+            return scanCapturesInLoop(ln.body, capSet, true);
+        }
+        if (n instanceof IfNode iff) {
+            return scanCapturesInLoop(iff.test, capSet, inLoop)
+                    || scanCapturesInLoop(iff.thenNode, capSet, inLoop)
+                    || scanCapturesInLoop(iff.elseNode, capSet, inLoop);
+        }
+        if (n instanceof DoNode dn) {
+            for (Node c : dn.nodes) if (scanCapturesInLoop(c, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof LetNode ln) {
+            for (Node init : ln.inits) if (scanCapturesInLoop(init, capSet, inLoop)) return true;
+            return scanCapturesInLoop(ln.body, capSet, inLoop);
+        }
+        if (n instanceof TryNode tn) {
+            if (scanCapturesInLoop(tn.body, capSet, inLoop)) return true;
+            for (CatchClause cc : tn.catches) if (scanCapturesInLoop(cc.handler(), capSet, inLoop)) return true;
+            return scanCapturesInLoop(tn.finallyNode, capSet, inLoop);
+        }
+        if (n instanceof CaseNode cn) {
+            if (scanCapturesInLoop(cn.expr, capSet, inLoop)) return true;
+            if (cn.hasDefault && scanCapturesInLoop(cn.defaultNode, capSet, inLoop)) return true;
+            for (Node b : cn.table.values()) if (scanCapturesInLoop(b, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof Recur0Node) return false;
+        if (n instanceof Recur1Node rn) return scanCapturesInLoop(rn.expr0, capSet, inLoop);
+        if (n instanceof Recur2Node rn) return scanCapturesInLoop(rn.expr0, capSet, inLoop) || scanCapturesInLoop(rn.expr1, capSet, inLoop);
+        if (n instanceof RecurNNode rn) {
+            for (Node a : rn.exprs) if (scanCapturesInLoop(a, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof ThrowNode tn) return scanCapturesInLoop(tn.expr, capSet, inLoop);
+        if (n instanceof DefNode dn) return scanCapturesInLoop(dn.init, capSet, inLoop);
+        if (n instanceof LockingNode ln) return scanCapturesInLoop(ln.target, capSet, inLoop) || scanCapturesInLoop(ln.body, capSet, inLoop);
+        if (n instanceof Call0Node c) return scanCapturesInLoop(c.fn, capSet, inLoop);
+        if (n instanceof Call1Node c) return scanCapturesInLoop(c.fn, capSet, inLoop) || scanCapturesInLoop(c.a, capSet, inLoop);
+        if (n instanceof Call2Node c) return scanCapturesInLoop(c.fn, capSet, inLoop) || scanCapturesInLoop(c.a, capSet, inLoop) || scanCapturesInLoop(c.b, capSet, inLoop);
+        if (n instanceof Call3Node c) return scanCapturesInLoop(c.fn, capSet, inLoop) || scanCapturesInLoop(c.a, capSet, inLoop) || scanCapturesInLoop(c.b, capSet, inLoop) || scanCapturesInLoop(c.c, capSet, inLoop);
+        if (n instanceof Call4Node c) return scanCapturesInLoop(c.fn, capSet, inLoop) || scanCapturesInLoop(c.a, capSet, inLoop) || scanCapturesInLoop(c.b, capSet, inLoop) || scanCapturesInLoop(c.c, capSet, inLoop) || scanCapturesInLoop(c.d, capSet, inLoop);
+        if (n instanceof CallNNode c) {
+            if (scanCapturesInLoop(c.fn, capSet, inLoop)) return true;
+            for (Node a : c.args) if (scanCapturesInLoop(a, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof VarCall1Node c) return scanCapturesInLoop(c.a, capSet, inLoop);
+        if (n instanceof VarCall2Node c) return scanCapturesInLoop(c.a, capSet, inLoop) || scanCapturesInLoop(c.b, capSet, inLoop);
+        if (n instanceof VarCall3Node c) return scanCapturesInLoop(c.a, capSet, inLoop) || scanCapturesInLoop(c.b, capSet, inLoop) || scanCapturesInLoop(c.c, capSet, inLoop);
+        if (n instanceof VarCall4Node c) return scanCapturesInLoop(c.a, capSet, inLoop) || scanCapturesInLoop(c.b, capSet, inLoop) || scanCapturesInLoop(c.c, capSet, inLoop) || scanCapturesInLoop(c.d, capSet, inLoop);
+        if (n instanceof VarCallNNode c) {
+            for (Node a : c.args) if (scanCapturesInLoop(a, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof VectorNode vn) {
+            for (Node e : vn.elems) if (scanCapturesInLoop(e, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof MapNode mn) {
+            for (Node e : mn.kvs) if (scanCapturesInLoop(e, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof SetNode sn) {
+            for (Node e : sn.elems) if (scanCapturesInLoop(e, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof InstanceMethodNode im) {
+            if (scanCapturesInLoop(im.target, capSet, inLoop)) return true;
+            for (Node a : im.args) if (scanCapturesInLoop(a, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof StaticMethodNode sm) {
+            for (Node a : sm.args) if (scanCapturesInLoop(a, capSet, inLoop)) return true;
+            return false;
+        }
+        if (n instanceof InstanceFieldNode inf) return scanCapturesInLoop(inf.target, capSet, inLoop);
+        if (n instanceof NewNode nn) {
+            for (Node a : nn.args) if (scanCapturesInLoop(a, capSet, inLoop)) return true;
+            return false;
+        }
+        // Conservative: if inside a loop and encountering an unhandled AST node, assume capture could be read
+        if (inLoop) {
+            if (n instanceof ConstNode || n instanceof VarRefNode || n instanceof VarCall0Node || n instanceof StaticFieldNode) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private static void markSingleUseLocals(FnMethod m) {
+        if (m == null || m.body == null || m.hasRecur || m.maxSlots <= 0) return;
+        int[] readCount = new int[m.maxSlots];
+        LocalNode[] singleRead = new LocalNode[m.maxSlots];
+        boolean[] unsafe = new boolean[m.maxSlots];
+        if (m.selfSlot >= 0 && m.selfSlot < m.maxSlots) unsafe[m.selfSlot] = true;
+        scanLocalUses(m.body, readCount, singleRead, unsafe, false, false);
+        for (int s = 0; s < m.maxSlots; s++) {
+            if (readCount[s] == 1 && !unsafe[s] && singleRead[s] != null) {
+                singleRead[s].clearAfterRead = true;
+            }
+        }
+    }
+
+    private static void scanLocalUses(Node n, int[] readCount, LocalNode[] singleRead, boolean[] unsafe, boolean inLoop, boolean inTry) {
+        if (n == null) return;
+        if (n instanceof LocalNode ln) {
+            int s = ln.slot;
+            if (s >= 0 && s < readCount.length) {
+                readCount[s]++;
+                singleRead[s] = ln;
+                if (inLoop || inTry) unsafe[s] = true;
+            }
+            return;
+        }
+        if (n instanceof FnNode fn) {
+            for (FnMethod fm : fn.fixedMethods) {
+                if (fm != null) {
+                    for (int ps : fm.capturedParentSlots) if (ps >= 0 && ps < unsafe.length) unsafe[ps] = true;
+                }
+            }
+            if (fn.variadicMethod != null) {
+                for (int ps : fn.variadicMethod.capturedParentSlots) if (ps >= 0 && ps < unsafe.length) unsafe[ps] = true;
+            }
+            return;
+        }
+        if (n instanceof LoopNode ln) {
+            for (Node init : ln.inits) scanLocalUses(init, readCount, singleRead, unsafe, inLoop, inTry);
+            for (int s : ln.slots) if (s >= 0 && s < unsafe.length) unsafe[s] = true;
+            scanLocalUses(ln.body, readCount, singleRead, unsafe, true, inTry);
+            return;
+        }
+        if (n instanceof IfNode iff) {
+            scanLocalUses(iff.test, readCount, singleRead, unsafe, inLoop, inTry);
+            scanLocalUses(iff.thenNode, readCount, singleRead, unsafe, inLoop, inTry);
+            scanLocalUses(iff.elseNode, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof DoNode dn) {
+            for (Node c : dn.nodes) scanLocalUses(c, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof LetNode ln) {
+            for (Node init : ln.inits) scanLocalUses(init, readCount, singleRead, unsafe, inLoop, inTry);
+            scanLocalUses(ln.body, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof TryNode tn) {
+            scanLocalUses(tn.body, readCount, singleRead, unsafe, inLoop, true);
+            for (CatchClause cc : tn.catches) scanLocalUses(cc.handler(), readCount, singleRead, unsafe, inLoop, true);
+            scanLocalUses(tn.finallyNode, readCount, singleRead, unsafe, inLoop, true);
+            return;
+        }
+        if (n instanceof CaseNode cn) {
+            scanLocalUses(cn.expr, readCount, singleRead, unsafe, inLoop, inTry);
+            if (cn.hasDefault) scanLocalUses(cn.defaultNode, readCount, singleRead, unsafe, inLoop, inTry);
+            for (Node b : cn.table.values()) scanLocalUses(b, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof Call0Node c) { scanLocalUses(c.fn, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof Call1Node c) { scanLocalUses(c.fn, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof Call2Node c) { scanLocalUses(c.fn, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof Call3Node c) { scanLocalUses(c.fn, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.c, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof Call4Node c) { scanLocalUses(c.fn, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.c, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.d, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof CallNNode c) {
+            scanLocalUses(c.fn, readCount, singleRead, unsafe, inLoop, inTry);
+            for (Node a : c.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof VarCall1Node c) { scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof VarCall2Node c) { scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof VarCall3Node c) { scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.c, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof VarCall4Node c) { scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.c, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.d, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof VarCallNNode c) { for (Node a : c.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof VectorNode vn) { for (Node e : vn.elems) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof MapNode mn) { for (Node e : mn.kvs) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof SetNode sn) { for (Node e : sn.elems) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof InstanceMethodNode im) {
+            scanLocalUses(im.target, readCount, singleRead, unsafe, inLoop, inTry);
+            for (Node a : im.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof StaticMethodNode sm) {
+            for (Node a : sm.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry);
+            return;
+        }
+        if (n instanceof InstanceFieldNode inf) { scanLocalUses(inf.target, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof NewNode nn) { for (Node a : nn.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof ThrowNode tn) { scanLocalUses(tn.expr, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof DefNode dn) { scanLocalUses(dn.init, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof LockingNode ln) { scanLocalUses(ln.target, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(ln.body, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof ConstNode || n instanceof VarRefNode || n instanceof VarCall0Node || n instanceof StaticFieldNode) return;
+        // Conservative fallback for any other specialized node (arithmetic, volatile, atom, etc.):
+        // mark all slots unsafe so we never accidentally clear a local that's also read inside an arithmetic/specialized node
+        Arrays.fill(unsafe, true);
     }
 
     private static FnMethod compileFnMethod(Symbol fnName, ISeq mform, Scope parentScope) {
@@ -2112,6 +2354,7 @@ public final class Compiler {
         public final int slot;
         public final ValType hint;
         public final boolean staticDouble;
+        public boolean clearAfterRead;
         public LocalNode(int slot) { this(slot, ValType.ANY, false); }
         public LocalNode(int slot, ValType hint) { this(slot, hint, false); }
         public LocalNode(int slot, ValType hint, boolean staticDouble) {
@@ -2119,7 +2362,11 @@ public final class Compiler {
             this.hint = hint != null ? hint : ValType.ANY;
             this.staticDouble = staticDouble;
         }
-        @Override public Object eval(Object[] frame) { return frame[slot]; }
+        @Override public Object eval(Object[] frame) {
+            Object v = frame[slot];
+            if (clearAfterRead) frame[slot] = null;
+            return v;
+        }
     }
 
     public static final class VarRefNode extends Node {
@@ -2477,6 +2724,7 @@ public final class Compiler {
         public final ValType[] slotHints;
         public final ValType returnHint;
         public final int line;
+        public boolean clearCaptures;
 
         public FnMethod(
                 int fixedArity,
@@ -2594,17 +2842,17 @@ public final class Compiler {
     public static final class CompiledFn extends Fn implements clojure.lang.Fn, IObj {
         private static final int JIT_THRESHOLD = 16;
 
-        private final String name;
-        private final boolean isNamed;
-        private final FnMethod[] fixedMethods;
-        private final FnMethod variadicMethod;
-        private final Object[][] captured;
-        private final PersistentHashMap meta;
-        private final String sourceFile;
-        private volatile Var ownerVar;
-        private volatile Fn jitFn;
-        private final AtomicInteger calls = new AtomicInteger(0);
-        private volatile boolean jitAttempted;
+        private final String name__;
+        private final boolean isNamed__;
+        private final FnMethod[] fixedMethods__;
+        private final FnMethod variadicMethod__;
+        private Object[][] captured;
+        private final PersistentHashMap __meta;
+        private final String sourceFile__;
+        private volatile Var ownerVar__;
+        private volatile Fn jitFn__;
+        private final AtomicInteger calls__ = new AtomicInteger(0);
+        private volatile boolean jitAttempted__;
 
         public CompiledFn(
                 String name,
@@ -2633,26 +2881,26 @@ public final class Compiler {
                 Object[][] captured,
                 PersistentHashMap meta,
                 String sourceFile) {
-            this.name = name;
-            this.isNamed = isNamed;
-            this.fixedMethods = fixedMethods;
-            this.variadicMethod = variadicMethod;
+            this.name__ = name;
+            this.isNamed__ = isNamed;
+            this.fixedMethods__ = fixedMethods;
+            this.variadicMethod__ = variadicMethod;
             this.captured = captured;
-            this.meta = meta;
-            this.sourceFile = sourceFile;
+            this.__meta = meta;
+            this.sourceFile__ = sourceFile;
         }
 
-        public FnMethod[] getFixedMethods() { return fixedMethods; }
-        public FnMethod getVariadicMethod() { return variadicMethod; }
+        public FnMethod[] getFixedMethods() { return fixedMethods__; }
+        public FnMethod getVariadicMethod() { return variadicMethod__; }
         public Object[][] getCaptured() { return captured; }
-        public String getSourceFile() { return sourceFile; }
-        public Var getOwnerVar() { return ownerVar; }
-        public void setOwnerVar(Var ownerVar) { this.ownerVar = ownerVar; }
+        public String getSourceFile() { return sourceFile__; }
+        public Var getOwnerVar() { return ownerVar__; }
+        public void setOwnerVar(Var ownerVar) { this.ownerVar__ = ownerVar; }
 
         public boolean hasExplicitPrimitiveHints() {
-            int lim = Math.min(fixedMethods.length, 5);
+            int lim = Math.min(fixedMethods__.length, 5);
             for (int i = 0; i < lim; i++) {
-                FnMethod m = fixedMethods[i];
+                FnMethod m = fixedMethods__[i];
                 if (m == null) continue;
                 if (m.returnHint == ValType.LONG || m.returnHint == ValType.DOUBLE) return true;
                 if (m.paramHints != null) {
@@ -2665,16 +2913,17 @@ public final class Compiler {
         }
 
         public void patchCaptured(int[] parentSlots, Object[] vals) {
-            if (captured == null) return;
-            for (int i = 0; i < fixedMethods.length; i++) {
-                FnMethod m = fixedMethods[i];
-                Object[] caps = captured[i];
+            Object[][] cap = this.captured;
+            if (cap == null) return;
+            for (int i = 0; i < fixedMethods__.length; i++) {
+                FnMethod m = fixedMethods__[i];
+                Object[] caps = cap[i];
                 if (m != null && caps != null) {
                     patchMethodCaps(m.capturedParentSlots, caps, parentSlots, vals);
                 }
             }
-            if (variadicMethod != null && captured[fixedMethods.length] != null) {
-                patchMethodCaps(variadicMethod.capturedParentSlots, captured[fixedMethods.length], parentSlots, vals);
+            if (variadicMethod__ != null && cap[fixedMethods__.length] != null) {
+                patchMethodCaps(variadicMethod__.capturedParentSlots, cap[fixedMethods__.length], parentSlots, vals);
             }
         }
 
@@ -2692,15 +2941,15 @@ public final class Compiler {
 
         /** Eagerly compiles and returns the raw JIT Fn (or this if not JIT-eligible). */
         public Fn ensureJit() {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null) return j;
             synchronized (this) {
-                if (jitFn != null) return jitFn;
-                if (!jitAttempted) {
-                    jitAttempted = true;
+                if (jitFn__ != null) return jitFn__;
+                if (!jitAttempted__) {
+                    jitAttempted__ = true;
                     Fn compiled = BytecodeJIT.compile(this);
                     if (compiled != null) {
-                        jitFn = compiled;
+                        jitFn__ = compiled;
                         return compiled;
                     }
                 }
@@ -2709,26 +2958,26 @@ public final class Compiler {
         }
 
         private void maybeCompileJit() {
-            if (jitAttempted) return;
-            int c = calls.incrementAndGet();
+            if (jitAttempted__) return;
+            int c = calls__.incrementAndGet();
             if (c < JIT_THRESHOLD && (c != 1 || !hasLoop())) {
                 return;
             }
             synchronized (this) {
-                if (jitAttempted) return;
-                jitAttempted = true;
+                if (jitAttempted__) return;
+                jitAttempted__ = true;
                 Fn compiled = BytecodeJIT.compile(this);
                 if (compiled != null) {
-                    jitFn = compiled;
+                    jitFn__ = compiled;
                 }
             }
         }
 
         private boolean hasLoop() {
-            for (FnMethod m : fixedMethods) {
+            for (FnMethod m : fixedMethods__) {
                 if (m != null && (m.hasRecur || containsLoop(m.body))) return true;
             }
-            return variadicMethod != null && (variadicMethod.hasRecur || containsLoop(variadicMethod.body));
+            return variadicMethod__ != null && (variadicMethod__.hasRecur || containsLoop(variadicMethod__.body));
         }
 
         private static boolean containsLoop(Node n) {
@@ -2777,23 +3026,42 @@ public final class Compiler {
             return false;
         }
 
+        private Object[] initMethodFrame(FnMethod m, int methodIdx) {
+            Object[][] caps = this.captured;
+            Object[] frame = m.initFrame(this, caps, methodIdx);
+            if (m.clearCaptures) this.captured = null;
+            return frame;
+        }
+
+        private void clearOuterCapsIfOnce(int arity) {
+            FnMethod m = (arity >= 0 && arity < fixedMethods__.length) ? fixedMethods__[arity] : null;
+            if (m != null) {
+                if (m.clearCaptures) this.captured = null;
+            } else if (variadicMethod__ != null && variadicMethod__.clearCaptures) {
+                this.captured = null;
+            }
+        }
+
         @Override
         public Object invoke() {
-            Fn j = jitFn;
-            if (j != null && !Core.coreRedefined) return j.invoke();
+            Fn j = jitFn__;
+            if (j != null && !Core.coreRedefined) {
+                clearOuterCapsIfOnce(0);
+                return j.invoke();
+            }
             return invokeSlow0();
         }
 
         public Object invokeInterpreted0() {
-            FnMethod m = fixedMethods[0];
+            FnMethod m = fixedMethods__[0];
             if (m != null) {
-                Object[] frame = m.initFrame(this, captured, 0);
+                Object[] frame = initMethodFrame(m, 0);
                 return m.runBody(frame);
             }
-            if (variadicMethod != null && variadicMethod.fixedArity == 0) {
-                Object[] frame = variadicMethod.initFrame(this, captured, fixedMethods.length);
-                frame[variadicMethod.paramSlots[0]] = null;
-                return variadicMethod.runBody(frame);
+            if (variadicMethod__ != null && variadicMethod__.fixedArity == 0) {
+                Object[] frame = initMethodFrame(variadicMethod__, fixedMethods__.length);
+                frame[variadicMethod__.paramSlots[0]] = null;
+                return variadicMethod__.runBody(frame);
             }
             throw arityError(0);
         }
@@ -2801,23 +3069,29 @@ public final class Compiler {
         private Object invokeSlow0() {
             if (!Core.coreRedefined) {
                 maybeCompileJit();
-                Fn j = jitFn;
-                if (j != null) return j.invoke();
+                Fn j = jitFn__;
+                if (j != null) {
+                    clearOuterCapsIfOnce(0);
+                    return j.invoke();
+                }
             }
             return invokeInterpreted0();
         }
 
         @Override
         public Object invoke(Object a) {
-            Fn j = jitFn;
-            if (j != null && !Core.coreRedefined) return j.invoke(a);
+            Fn j = jitFn__;
+            if (j != null && !Core.coreRedefined) {
+                clearOuterCapsIfOnce(1);
+                return j.invoke(a);
+            }
             return invokeSlow1(a);
         }
 
         public Object invokeInterpreted1(Object a) {
-            FnMethod m = fixedMethods[1];
+            FnMethod m = fixedMethods__[1];
             if (m != null) {
-                Object[] frame = m.initFrame(this, captured, 1);
+                Object[] frame = initMethodFrame(m, 1);
                 frame[m.paramSlots[0]] = a;
                 return m.runBody(frame);
             }
@@ -2827,84 +3101,90 @@ public final class Compiler {
         private Object invokeSlow1(Object a) {
             if (!Core.coreRedefined) {
                 maybeCompileJit();
-                Fn j = jitFn;
-                if (j != null) return j.invoke(a);
+                Fn j = jitFn__;
+                if (j != null) {
+                    clearOuterCapsIfOnce(1);
+                    return j.invoke(a);
+                }
             }
             return invokeInterpreted1(a);
         }
 
         @Override
         public Object invoke(Object a, Object b) {
-            Fn j = jitFn;
-            if (j != null && !Core.coreRedefined) return j.invoke(a, b);
+            Fn j = jitFn__;
+            if (j != null && !Core.coreRedefined) {
+                clearOuterCapsIfOnce(2);
+                return j.invoke(a, b);
+            }
             return invokeSlow2(a, b);
         }
 
         @Override
         public boolean isUnboxedLong1() {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             return j != null && !Core.coreRedefined && j.isUnboxedLong1();
         }
 
         @Override
         public boolean isUnboxedLong2() {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             return j != null && !Core.coreRedefined && j.isUnboxedLong2();
         }
 
         @Override
         public long invokePrim_J_J(long a) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_J_J(a);
             return Numbers.longCast(invokeSlow1(Long.valueOf(a)));
         }
 
         @Override
         public double invokePrim_D_D(double a) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_D_D(a);
             return Numbers.toDouble(invokeSlow1(Double.valueOf(a)));
         }
 
         @Override
         public boolean invokePrim_J_Z(long a) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_J_Z(a);
             return RT.truthy(invokeSlow1(Long.valueOf(a)));
         }
 
         @Override
         public long invokePrim_JJ_J(long a, long b) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_JJ_J(a, b);
             return Numbers.longCast(invokeSlow2(Long.valueOf(a), Long.valueOf(b)));
         }
 
         @Override
         public double invokePrim_DD_D(double a, double b) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_DD_D(a, b);
             return Numbers.toDouble(invokeSlow2(Double.valueOf(a), Double.valueOf(b)));
         }
 
         @Override
         public long invokePrim_OJ_J(Object a, long b) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_OJ_J(a, b);
             return Numbers.longCast(invokeSlow2(a, Long.valueOf(b)));
         }
 
         @Override
         public Object invokePrim_OJ_O(Object a, long b) {
-            Fn j = jitFn;
+            Fn j = jitFn__;
             if (j != null && !Core.coreRedefined) return j.invokePrim_OJ_O(a, b);
             return invokeSlow2(a, Long.valueOf(b));
         }
 
         public Object invokeInterpreted2(Object a, Object b) {
-            FnMethod m = fixedMethods[2];
+            FnMethod m = fixedMethods__[2];
             if (m != null) {
-                Object[] frame = m.initFrame(this, captured, 2);
+                Object[] frame = initMethodFrame(m, 2);
                 frame[m.paramSlots[0]] = a;
                 frame[m.paramSlots[1]] = b;
                 return m.runBody(frame);
@@ -2915,23 +3195,29 @@ public final class Compiler {
         private Object invokeSlow2(Object a, Object b) {
             if (!Core.coreRedefined) {
                 maybeCompileJit();
-                Fn j = jitFn;
-                if (j != null) return j.invoke(a, b);
+                Fn j = jitFn__;
+                if (j != null) {
+                    clearOuterCapsIfOnce(2);
+                    return j.invoke(a, b);
+                }
             }
             return invokeInterpreted2(a, b);
         }
 
         @Override
         public Object invoke(Object a, Object b, Object c) {
-            Fn j = jitFn;
-            if (j != null && !Core.coreRedefined) return j.invoke(a, b, c);
+            Fn j = jitFn__;
+            if (j != null && !Core.coreRedefined) {
+                clearOuterCapsIfOnce(3);
+                return j.invoke(a, b, c);
+            }
             return invokeSlow3(a, b, c);
         }
 
         public Object invokeInterpreted3(Object a, Object b, Object c) {
-            FnMethod m = fixedMethods[3];
+            FnMethod m = fixedMethods__[3];
             if (m != null) {
-                Object[] frame = m.initFrame(this, captured, 3);
+                Object[] frame = initMethodFrame(m, 3);
                 frame[m.paramSlots[0]] = a;
                 frame[m.paramSlots[1]] = b;
                 frame[m.paramSlots[2]] = c;
@@ -2943,23 +3229,29 @@ public final class Compiler {
         private Object invokeSlow3(Object a, Object b, Object c) {
             if (!Core.coreRedefined) {
                 maybeCompileJit();
-                Fn j = jitFn;
-                if (j != null) return j.invoke(a, b, c);
+                Fn j = jitFn__;
+                if (j != null) {
+                    clearOuterCapsIfOnce(3);
+                    return j.invoke(a, b, c);
+                }
             }
             return invokeInterpreted3(a, b, c);
         }
 
         @Override
         public Object invoke(Object a, Object b, Object c, Object d) {
-            Fn j = jitFn;
-            if (j != null && !Core.coreRedefined) return j.invoke(a, b, c, d);
+            Fn j = jitFn__;
+            if (j != null && !Core.coreRedefined) {
+                clearOuterCapsIfOnce(4);
+                return j.invoke(a, b, c, d);
+            }
             return invokeSlow4(a, b, c, d);
         }
 
         public Object invokeInterpreted4(Object a, Object b, Object c, Object d) {
-            FnMethod m = fixedMethods[4];
+            FnMethod m = fixedMethods__[4];
             if (m != null) {
-                Object[] frame = m.initFrame(this, captured, 4);
+                Object[] frame = initMethodFrame(m, 4);
                 frame[m.paramSlots[0]] = a;
                 frame[m.paramSlots[1]] = b;
                 frame[m.paramSlots[2]] = c;
@@ -2972,40 +3264,92 @@ public final class Compiler {
         private Object invokeSlow4(Object a, Object b, Object c, Object d) {
             if (!Core.coreRedefined) {
                 maybeCompileJit();
-                Fn j = jitFn;
-                if (j != null) return j.invoke(a, b, c, d);
+                Fn j = jitFn__;
+                if (j != null) {
+                    clearOuterCapsIfOnce(4);
+                    return j.invoke(a, b, c, d);
+                }
             }
             return invokeInterpreted4(a, b, c, d);
         }
 
         @Override
         public Object invokeVarargs(Object[] args) {
-            Fn j = jitFn;
-            if (j != null && !Core.coreRedefined) return j.invokeVarargs(args);
+            Fn j = jitFn__;
+            if (j != null && !Core.coreRedefined) {
+                clearOuterCapsIfOnce(args.length);
+                return j.invokeVarargs(args);
+            }
             return invokeSlowVarargs(args);
+        }
+
+        @Override
+        public Object applyTo(clojure.lang.ISeq arglist) {
+            if (variadicMethod__ != null) {
+                int fixed = variadicMethod__.fixedArity;
+                int maxFixed = -1;
+                for (int i = fixedMethods__.length - 1; i >= 0; i--) {
+                    if (fixedMethods__[i] != null) { maxFixed = i; break; }
+                }
+                if (maxFixed < 0 && fixed == 0) {
+                    Object[] frame = initMethodFrame(variadicMethod__, fixedMethods__.length);
+                    frame[variadicMethod__.paramSlots[0]] = arglist;
+                    return variadicMethod__.runBody(frame);
+                }
+                int unpackLimit = Math.max(fixed, maxFixed);
+                Object[] prefix = new Object[unpackLimit + 1];
+                int count = 0;
+                ISeq cur = (ISeq) arglist;
+                while (cur != null && count <= unpackLimit) {
+                    prefix[count++] = cur.first();
+                    cur = cur.next();
+                }
+                if (cur == null && count < fixedMethods__.length && fixedMethods__[count] != null) {
+                    return switch (count) {
+                        case 0 -> invoke();
+                        case 1 -> invoke(prefix[0]);
+                        case 2 -> invoke(prefix[0], prefix[1]);
+                        case 3 -> invoke(prefix[0], prefix[1], prefix[2]);
+                        case 4 -> invoke(prefix[0], prefix[1], prefix[2], prefix[3]);
+                        default -> invokeVarargs(Arrays.copyOf(prefix, count));
+                    };
+                }
+                if (count < fixed) throw arityError(count);
+                ISeq restSeq = cur;
+                for (int i = count - 1; i >= fixed; i--) {
+                    restSeq = RT.cons(prefix[i], restSeq);
+                }
+                Object[] frame = initMethodFrame(variadicMethod__, fixedMethods__.length);
+                for (int i = 0; i < fixed; i++) {
+                    frame[variadicMethod__.paramSlots[i]] = prefix[i];
+                }
+                frame[variadicMethod__.paramSlots[fixed]] = restSeq;
+                return variadicMethod__.runBody(frame);
+            }
+            return super.applyTo(arglist);
         }
 
         public Object invokeInterpretedVarargs(Object[] args) {
             int n = args.length;
-            if (n < fixedMethods.length) {
-                FnMethod m = fixedMethods[n];
+            if (n < fixedMethods__.length) {
+                FnMethod m = fixedMethods__[n];
                 if (m != null) {
-                    Object[] frame = m.initFrame(this, captured, n);
+                    Object[] frame = initMethodFrame(m, n);
                     for (int i = 0; i < n; i++) {
                         frame[m.paramSlots[i]] = args[i];
                     }
                     return m.runBody(frame);
                 }
             }
-            if (variadicMethod != null && n >= variadicMethod.fixedArity) {
-                Object[] frame = variadicMethod.initFrame(this, captured, fixedMethods.length);
-                int fixed = variadicMethod.fixedArity;
+            if (variadicMethod__ != null && n >= variadicMethod__.fixedArity) {
+                Object[] frame = initMethodFrame(variadicMethod__, fixedMethods__.length);
+                int fixed = variadicMethod__.fixedArity;
                 for (int i = 0; i < fixed; i++) {
-                    frame[variadicMethod.paramSlots[i]] = args[i];
+                    frame[variadicMethod__.paramSlots[i]] = args[i];
                 }
                 ISeq restSeq = (n > fixed) ? PersistentList.createFromArraySlice(args, fixed) : null;
-                frame[variadicMethod.paramSlots[fixed]] = restSeq;
-                return variadicMethod.runBody(frame);
+                frame[variadicMethod__.paramSlots[fixed]] = restSeq;
+                return variadicMethod__.runBody(frame);
             }
             throw arityError(n);
         }
@@ -3013,30 +3357,33 @@ public final class Compiler {
         private Object invokeSlowVarargs(Object[] args) {
             if (!Core.coreRedefined) {
                 maybeCompileJit();
-                Fn j = jitFn;
-                if (j != null) return j.invokeVarargs(args);
+                Fn j = jitFn__;
+                if (j != null) {
+                    clearOuterCapsIfOnce(args.length);
+                    return j.invokeVarargs(args);
+                }
             }
             return invokeInterpretedVarargs(args);
         }
 
-        @Override public String getName() { return name; }
-        @Override public PersistentHashMap meta() { return meta; }
+        @Override public String getName() { return name__; }
+        @Override public PersistentHashMap meta() { return __meta; }
         @Override public CompiledFn withMeta(PersistentHashMap m) {
-            if (this.meta == m) return this;
-            CompiledFn copy = new CompiledFn(name, isNamed, fixedMethods, variadicMethod, captured, m, sourceFile);
-            copy.ownerVar = this.ownerVar;
-            copy.jitFn = this.jitFn;
-            copy.jitAttempted = this.jitAttempted;
+            if (this.__meta == m) return this;
+            CompiledFn copy = new CompiledFn(name__, isNamed__, fixedMethods__, variadicMethod__, captured, m, sourceFile__);
+            copy.ownerVar__ = this.ownerVar__;
+            copy.jitFn__ = this.jitFn__;
+            copy.jitAttempted__ = this.jitAttempted__;
             return copy;
         }
         @Override public String toString() {
             String hex = Integer.toHexString(System.identityHashCode(this));
-            Var ov = this.ownerVar;
+            Var ov = this.ownerVar__;
             if (ov != null && ov.ns != null && ov.sym != null) {
                 return Compiler.munge(ov.ns.name.name) + "$" + Compiler.munge(ov.sym.name) + "@" + hex;
             }
-            if (name != null && !"fn".equals(name)) {
-                return "user$" + Compiler.munge(name) + "@" + hex;
+            if (name__ != null && !"fn".equals(name__)) {
+                return "user$" + Compiler.munge(name__) + "@" + hex;
             }
             return "user$fn__" + (System.identityHashCode(this) & 0x7fffffff) + "@" + hex;
         }

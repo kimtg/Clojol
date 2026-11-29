@@ -727,6 +727,7 @@ public final class Main {
         if (t.getCause() != null) {
             System.err.println("  Caused by: " + t.getCause());
         }
+        t.printStackTrace(System.err);
     }
 
     private static void printHelp() {

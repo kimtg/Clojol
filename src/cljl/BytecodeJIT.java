@@ -1148,7 +1148,7 @@ public final class BytecodeJIT {
                 cg.invokevirtual("cljl/Var", "get", "()Ljava/lang/Object;", 1, 1);
                 cg.aload(0);
                 cg.aload(0);
-                cg.getfield(ce.className, "outerFn", "Lcljl/Compiler$CompiledFn;", 1);
+                cg.getfield(ce.className, "outerFn__", "Lcljl/Compiler$CompiledFn;", 1);
                 cg.invokestatic("cljl/BytecodeJIT", "isOwnerFn", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z", 3, 1);
                 cg.ifeq(slowEntry);
             }
@@ -2070,7 +2070,7 @@ public final class BytecodeJIT {
                 cg.invokevirtual("cljl/Var", "get", "()Ljava/lang/Object;", 1, 1);
                 cg.aload(0);
                 cg.aload(0);
-                cg.getfield(ce.className, "outerFn", "Lcljl/Compiler$CompiledFn;", 1);
+                cg.getfield(ce.className, "outerFn__", "Lcljl/Compiler$CompiledFn;", 1);
                 cg.invokestatic("cljl/BytecodeJIT", "isOwnerFn", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z", 3, 1);
                 cg.ifeq(unmemoized);
             }
@@ -2301,18 +2301,24 @@ public final class BytecodeJIT {
 
     private static void emitInitCaptured(
             ClassEmitter ce, CodeGen cg, FnMethod m, int methodCaptureIdx, SlotLayout layout) {
-        if (m.capturedLocalSlots.length == 0) return;
-        cg.aload(0);
-        cg.getfield(ce.className, "captured", "[[Ljava/lang/Object;", 1);
-        cg.iconst(methodCaptureIdx);
-        cg.aaload();
-        for (int i = 0; i < m.capturedLocalSlots.length; i++) {
-            if (i + 1 < m.capturedLocalSlots.length) cg.dup();
-            cg.iconst(i);
+        if (m.capturedLocalSlots.length > 0) {
+            cg.aload(0);
+            cg.getfield(ce.className, "captured", "[[Ljava/lang/Object;", 1);
+            cg.iconst(methodCaptureIdx);
             cg.aaload();
-            int logicalSlot = m.capturedLocalSlots[i];
-            cg.unboxFromObject(layout.slotTypes[logicalSlot]);
-            cg.storeLogicalSlot(logicalSlot);
+            for (int i = 0; i < m.capturedLocalSlots.length; i++) {
+                if (i + 1 < m.capturedLocalSlots.length) cg.dup();
+                cg.iconst(i);
+                cg.aaload();
+                int logicalSlot = m.capturedLocalSlots[i];
+                cg.unboxFromObject(layout.slotTypes[logicalSlot]);
+                cg.storeLogicalSlot(logicalSlot);
+            }
+        }
+        if (m.clearCaptures) {
+            cg.aload(0);
+            cg.aconstNull();
+            cg.putfield(ce.className, "captured", "[[Ljava/lang/Object;");
         }
     }
 
@@ -2360,8 +2366,8 @@ public final class BytecodeJIT {
             this.sourceFileUtfIdx = cp.addUtf8(sourceFile);
             this.lineNumberTableAttrNameIdx = cp.addUtf8("LineNumberTable");
             cp.addFieldref(className, "captured", "[[Ljava/lang/Object;");
-            cp.addFieldref(className, "name", "Ljava/lang/String;");
-            cp.addFieldref(className, "outerFn", "Lcljl/Compiler$CompiledFn;");
+            cp.addFieldref(className, "name__", "Ljava/lang/String;");
+            cp.addFieldref(className, "outerFn__", "Lcljl/Compiler$CompiledFn;");
 
             emitConstructor();
             emitGetName();
@@ -2403,10 +2409,10 @@ public final class BytecodeJIT {
             cg.putfield(className, "captured", "[[Ljava/lang/Object;");
             cg.aload(0);
             cg.aload(2);
-            cg.putfield(className, "name", "Ljava/lang/String;");
+            cg.putfield(className, "name__", "Ljava/lang/String;");
             cg.aload(0);
             cg.aload(3);
-            cg.putfield(className, "outerFn", "Lcljl/Compiler$CompiledFn;");
+            cg.putfield(className, "outerFn__", "Lcljl/Compiler$CompiledFn;");
             cg.vreturn();
             cg.finish();
         }
@@ -2422,7 +2428,7 @@ public final class BytecodeJIT {
                 cg.aload(0);
                 cg.iconst(i);
                 cg.aaload();
-                cg.putstatic(className, "k" + i, "Ljava/lang/Object;", 1);
+                cg.putstatic(className, "const__" + i, "Ljava/lang/Object;", 1);
             }
             cg.vreturn();
             cg.finish();
@@ -2431,7 +2437,7 @@ public final class BytecodeJIT {
         private void emitGetName() {
             CodeGen cg = beginMethod("getName", "()Ljava/lang/String;", 1);
             cg.aload(0);
-            cg.getfield(className, "name", "Ljava/lang/String;", 1);
+            cg.getfield(className, "name__", "Ljava/lang/String;", 1);
             cg.areturn();
             cg.finish();
         }
@@ -2443,13 +2449,13 @@ public final class BytecodeJIT {
             int[] kNameIdxs = new int[nConsts];
             int objDescIdx = cp.addUtf8("Ljava/lang/Object;");
             for (int i = 0; i < nConsts; i++) {
-                kNameIdxs[i] = cp.addUtf8("k" + i);
+                kNameIdxs[i] = cp.addUtf8("const__" + i);
             }
             int capNameIdx = cp.addUtf8("captured");
             int capDescIdx = cp.addUtf8("[[Ljava/lang/Object;");
-            int nameNameIdx = cp.addUtf8("name");
+            int nameNameIdx = cp.addUtf8("name__");
             int strDescIdx = cp.addUtf8("Ljava/lang/String;");
-            int outerNameIdx = cp.addUtf8("outerFn");
+            int outerNameIdx = cp.addUtf8("outerFn__");
             int outerDescIdx = cp.addUtf8("Lcljl/Compiler$CompiledFn;");
 
             int fnIfaceIdx = cp.addClass("clojure/lang/Fn");
@@ -2955,7 +2961,7 @@ public final class BytecodeJIT {
 
         void loadConstObj(Object obj) {
             int cIdx = ce.addConstObject(obj);
-            getstatic(ce.className, "k" + cIdx, "Ljava/lang/Object;", 1);
+            getstatic(ce.className, "const__" + cIdx, "Ljava/lang/Object;", 1);
         }
 
         // ====================================================================
@@ -3617,6 +3623,10 @@ public final class BytecodeJIT {
                     d2l();
                 } else {
                     loadLogicalSlot(ln.slot);
+                    if (ln.clearAfterRead && st == ValType.ANY) {
+                        aconstNull();
+                        storeLogicalSlot(ln.slot);
+                    }
                     invokestatic("cljl/Numbers", "longCast", "(Ljava/lang/Object;)J", 1, 2);
                 }
                 return false;
@@ -4080,6 +4090,10 @@ public final class BytecodeJIT {
                     l2d();
                 } else {
                     loadLogicalSlot(ln.slot);
+                    if (ln.clearAfterRead && st == ValType.ANY) {
+                        aconstNull();
+                        storeLogicalSlot(ln.slot);
+                    }
                     invokestatic("cljl/Numbers", "toDouble", "(Ljava/lang/Object;)D", 1, 2);
                 }
                 return false;
@@ -4600,6 +4614,10 @@ public final class BytecodeJIT {
                     return false;
                 }
                 loadLogicalSlot(ln.slot);
+                if (ln.clearAfterRead && st == ValType.ANY) {
+                    aconstNull();
+                    storeLogicalSlot(ln.slot);
+                }
                 invokestatic("cljl/RT", "truthy", "(Ljava/lang/Object;)Z", 1, 1);
                 return false;
             }
@@ -5652,7 +5670,7 @@ public final class BytecodeJIT {
             dup();
             aload(0);
             aload(0);
-            getfield(ce.className, "outerFn", "Lcljl/Compiler$CompiledFn;", 1);
+            getfield(ce.className, "outerFn__", "Lcljl/Compiler$CompiledFn;", 1);
             invokestatic("cljl/BytecodeJIT", "isOwnerFn", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z", 3, 1);
             ifeq(slowLabel);
             pop();
@@ -5694,7 +5712,7 @@ public final class BytecodeJIT {
             dup();
             aload(0);
             aload(0);
-            getfield(ce.className, "outerFn", "Lcljl/Compiler$CompiledFn;", 1);
+            getfield(ce.className, "outerFn__", "Lcljl/Compiler$CompiledFn;", 1);
             invokestatic("cljl/BytecodeJIT", "isOwnerFn", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z", 3, 1);
             ifeq(slowLabel);
             pop();
@@ -5958,6 +5976,10 @@ public final class BytecodeJIT {
                 }
                 ValType st = layout.slotTypes[ln.slot];
                 loadLogicalSlot(ln.slot);
+                if (ln.clearAfterRead && st == ValType.ANY) {
+                    aconstNull();
+                    storeLogicalSlot(ln.slot);
+                }
                 boxValue(st);
                 return false;
             }

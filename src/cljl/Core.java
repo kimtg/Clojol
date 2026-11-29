@@ -4627,11 +4627,11 @@ public final class Core {
             case 47: {
                 Object[] args = _args;
             Fn f = (Fn) args[0];
-            if (args.length == 2) return f.applyTo(RT.toArray(args[1]));
-            List<Object> list = new ArrayList<>();
-            for (int i = 1; i < args.length - 1; i++) list.add(args[i]);
-            for (ISeq s = RT.seq(args[args.length - 1]); s != null; s = s.next()) list.add(s.first());
-            return f.applyTo(list.toArray());
+            ISeq arglist = RT.seq(args[args.length - 1]);
+            for (int i = args.length - 2; i >= 1; i--) {
+                arglist = RT.cons(args[i], arglist);
+            }
+            return f.applyTo(arglist);
         
             }
             case 48: {

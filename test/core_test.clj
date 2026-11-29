@@ -3769,6 +3769,62 @@
     (is (= 999 (with-redefs [t31-fib-rev (fn [_] 999)] (t31-fib-rev 10))))
     (is (= 6765 (t31-fib-rev 20)))))
 
+(deftest track-1-clearing-and-lazy-apply-test
+  (let [special-field? (fn [^String n]
+                         (or (= n "__meta")
+                             (.startsWith n "__cached_class__")
+                             (.startsWith n "const__")
+                             (.endsWith n "__")))
+        clearable-fields (fn [fobj]
+                           (->> (.getDeclaredFields (class fobj))
+                                (remove #(.isPrimitive (.getType ^java.lang.reflect.Field %)))
+                                (remove #(special-field? (.getName ^java.lang.reflect.Field %)))))
+        cleared? (fn [fobj]
+                   (every? (fn [^java.lang.reflect.Field fld]
+                             (.setAccessible fld true)
+                             (nil? (.get fld fobj)))
+                           (clearable-fields fobj)))
+        check-clear (fn [f]
+                      (is (not (cleared? f)))
+                      (f)
+                      (cleared? f))]
+    (testing "^:once fn* clears closed-over captures on invocation unless read in loop/recur"
+      (let [x :payload]
+        (is (check-clear (^{:once true} fn* [] x)))
+        (is (check-clear (^{:once true} fn* [] (when true x))))
+        (is (not (check-clear (^{:once true} fn* [] (loop [] x)))))
+        (is (not (check-clear (^{:once true} fn* [] (if false (recur) x)))))
+        (let [inner (^{:once true} fn* [] x)
+              outer (fn* [] inner)]
+          (is (not (check-clear outer)))
+          (is (check-clear inner)))
+        (let [inner (^{:once true} fn* [] x)
+              outer (^{:once true} fn* [] inner)]
+          (is (check-clear outer))
+          (is (check-clear inner)))))
+    (testing "CLJ-2145 repro: ^:once closure clears captured seq reference"
+      (let [consume (fn [s] (doseq [_ s] _))
+            call-and-keep (fn [f] (f) f)
+            repro (fn [s] (if true (call-and-keep (^:once fn* [] (consume s)))))
+            f (repro (range 100))]
+        (is (cleared? f))))
+    (testing "Lazy apply on variadic fn and Var does not force infinite tail seq"
+      (let [sample (fn [a b & more] [a b (take 3 more)])]
+        (is (= [0 1 '(2 3 4)] (apply sample (range))))
+        (is (= [:x 0 '(1 2 3)] (apply sample :x (range))))
+        (is (= [:x :y '(0 1 2)] (apply sample :x :y (range)))))
+      (eval '(do
+               (defn __t1-lazy-sample [a b & more] [a b (take 3 more)])
+               (is (= [0 1 '(2 3 4)] (apply #'__t1-lazy-sample (range))))
+               (is (= [:x 0 '(1 2 3)] (apply #'__t1-lazy-sample :x (range)))))))
+    (testing "clojure.main/with-bindings includes *math-context*"
+      (require 'clojure.main)
+      (let [orig *math-context*]
+        (clojure.main/with-bindings
+          (set! *math-context* (java.math.MathContext. 5))
+          (is (= 5 (.getPrecision ^java.math.MathContext *math-context*))))
+        (is (= orig *math-context*))))))
+
 (def summary (run-tests))
 (when (or (pos? (:fail summary)) (pos? (:error summary)))
   (System/exit 1))
