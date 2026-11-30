@@ -403,7 +403,10 @@ public final class Vec extends clojure.lang.APersistentVector
         return new Iterator<>() {
             int i = 0;
             @Override public boolean hasNext() { return i < cnt; }
-            @Override public Object next() { return nth(i++); }
+            @Override public Object next() {
+                if (i >= cnt) throw new NoSuchElementException();
+                return nth(i++);
+            }
         };
     }
     @Override public ListIterator<Object> listIterator() { return listIterator(0); }

@@ -757,7 +757,7 @@ public final class Core {
     }
 
     private static ISeq takeSeq(long n, ISeq s) {
-        if (n <= 0 || s == null) return null;
+        if (n <= 0 || s == null) return PersistentList.EMPTY;
         return new LazySeq(Fn.of0("take", () -> {
             ISeq sq = s.seq();
             if (sq == null) return null;
@@ -776,8 +776,19 @@ public final class Core {
         }));
     }
 
+    private static long ceilLong(Object n) {
+        if (n instanceof Long l) return l.longValue();
+        if (n instanceof Integer i) return i.longValue();
+        if (n instanceof Short s) return s.longValue();
+        if (n instanceof Byte b) return b.longValue();
+        if (n instanceof clojure.lang.BigInt bi) return bi.longValue();
+        double d = Numbers.toDouble(n);
+        if (d <= 0.0) return 0L;
+        return (long) Math.ceil(d);
+    }
+
     private static ISeq takeWhileSeq(Fn pred, ISeq s) {
-        if (s == null) return null;
+        if (s == null) return PersistentList.EMPTY;
         return new LazySeq(Fn.of0("take-while", () -> {
             ISeq sq = s.seq();
             if (sq == null) return null;
@@ -790,7 +801,7 @@ public final class Core {
     }
 
     private static ISeq takeNthSeq(long n, ISeq s) {
-        if (s == null) return null;
+        if (s == null) return PersistentList.EMPTY;
         return new LazySeq(Fn.of0("take-nth", () -> {
             ISeq sq = s.seq();
             if (sq == null) return null;
@@ -803,7 +814,10 @@ public final class Core {
 
     private static ISeq dropSeq(long n, Object coll) {
         if (coll instanceof IDrop d) {
-            if (n <= 0) return coll instanceof ISeq s ? s : RT.seq(coll);
+            if (n <= 0) {
+                ISeq s = coll instanceof ISeq sq ? sq : RT.seq(coll);
+                return s == null ? PersistentList.EMPTY : s;
+            }
             Sequential dropped = d.drop((int) Math.min(n, Integer.MAX_VALUE));
             return dropped == null ? PersistentList.EMPTY : (ISeq) dropped;
         }
@@ -848,7 +862,10 @@ public final class Core {
     }
 
     private static ISeq dropLastSeq(int n, Object coll) {
-        if (n <= 0) return RT.seq(coll);
+        if (n <= 0) {
+            ISeq s = RT.seq(coll);
+            return s == null ? PersistentList.EMPTY : s;
+        }
         List<Object> all = new ArrayList<>();
         for (ISeq s = RT.seq(coll); s != null; s = s.next()) all.add(s.first());
         if (all.size() <= n) return PersistentList.EMPTY;
@@ -1107,7 +1124,7 @@ public final class Core {
     }
 
     private static ISeq filterSeq(Fn pred, ISeq s, boolean invert) {
-        if (s == null) return null;
+        if (s == null) return PersistentList.EMPTY;
         return new FilterLazySeq(pred, s, invert);
     }
 
@@ -1289,7 +1306,7 @@ public final class Core {
         Object acc = s.first();
         s = s.next();
         if (s == null) return acc;
-        if (s instanceof IReduceInit ri) return ri.reduce(f, acc);
+        if (s instanceof clojure.lang.IReduceInit ri) return ri.reduce(f, acc);
         while (s != null) {
             acc = f.invoke(acc, s.first());
             if (acc instanceof Reduced r) return r.deref();
@@ -1305,8 +1322,9 @@ public final class Core {
         if (coll instanceof PersistentVector.SubVec sv) {
             return reduceVectorRange(f, init, sv.v, sv.start, sv.end);
         }
-        if (coll instanceof IReduceInit ri) {
-            return ri.reduce(f, init);
+        if (coll instanceof clojure.lang.IReduceInit ri) {
+            Object res = ri.reduce(f, init);
+            return res instanceof Reduced r ? r.deref() : res;
         }
         if (coll instanceof PersistentList pl) {
             return reduceList(f, init, pl);
@@ -1316,8 +1334,9 @@ public final class Core {
         }
         ISeq s = RT.seq(coll);
         if (s == null) return init;
-        if (s instanceof IReduceInit ri) {
-            return ri.reduce(f, init);
+        if (s instanceof clojure.lang.IReduceInit ri) {
+            Object res = ri.reduce(f, init);
+            return res instanceof Reduced r ? r.deref() : res;
         }
         Object acc = init;
         for (; s != null; s = s.next()) {
@@ -1398,7 +1417,7 @@ public final class Core {
     }
 
     private static ISeq partitionSeq(int n, int step, ISeq pad, ISeq s, boolean allowPartial, boolean asVector) {
-        if (s == null) return null;
+        if (s == null || n <= 0) return PersistentList.EMPTY;
         return new LazySeq(Fn.of0("partition", () -> {
             ISeq sq = s.seq();
             if (sq == null) return null;
@@ -1428,22 +1447,20 @@ public final class Core {
     }
 
     private static ISeq partitionBySeq(Fn f, ISeq s) {
-        if (s == null) return null;
+        if (s == null) return PersistentList.EMPTY;
         return new LazySeq(Fn.of0("partition-by", () -> {
             ISeq sq = s.seq();
             if (sq == null) return null;
             Object firstVal = sq.first();
             Object fv = f.invoke(firstVal);
-            List<Object> run = new ArrayList<>();
-            run.add(firstVal);
-            ISeq cur = sq.next();
-            while (cur != null) {
-                Object item = cur.first();
-                if (!RT.equiv(fv, f.invoke(item))) break;
-                run.add(item);
-                cur = cur.next();
-            }
-            return new Cons(PersistentList.create(run), partitionBySeq(f, cur));
+            ISeq run = new Cons(firstVal, takeWhileSeq(Fn.of1("partition-by-pred", x -> RT.equiv(fv, f.invoke(x))), sq.next()));
+            ISeq restLazy = new LazySeq(Fn.of0("partition-by-rest", () -> {
+                int len = RT.count(run);
+                ISeq cur = sq;
+                for (int i = 0; i < len && cur != null; i++) cur = cur.next();
+                return partitionBySeq(f, cur);
+            }));
+            return new Cons(run, restLazy);
         }));
     }
 
@@ -1703,12 +1720,12 @@ public final class Core {
                     }
                     return restoreMeta(pv, tv.persistent());
                 }
-                if (from instanceof IReduceInit ri) {
+                if (from instanceof clojure.lang.IReduceInit ri) {
                     tv = (PersistentVector.TransientVector) ri.reduce(CONJ_BANG_RF, tv);
                     return restoreMeta(pv, tv.persistent());
                 }
                 ISeq s = RT.seq(from);
-                if (s instanceof IReduceInit ri) {
+                if (s instanceof clojure.lang.IReduceInit ri) {
                     tv = (PersistentVector.TransientVector) ri.reduce(CONJ_BANG_RF, tv);
                     return restoreMeta(pv, tv.persistent());
                 }
@@ -1717,12 +1734,12 @@ public final class Core {
             }
             if (to instanceof PersistentHashMap pm) {
                 PersistentHashMap.TransientHashMap tm = pm.asTransient();
-                if (from instanceof IReduceInit ri) {
+                if (from instanceof clojure.lang.IReduceInit ri) {
                     tm = (PersistentHashMap.TransientHashMap) ri.reduce(CONJ_BANG_RF, tm);
                     return restoreMeta(pm, tm.persistent());
                 }
                 ISeq s = RT.seq(from);
-                if (s instanceof IReduceInit ri) {
+                if (s instanceof clojure.lang.IReduceInit ri) {
                     tm = (PersistentHashMap.TransientHashMap) ri.reduce(CONJ_BANG_RF, tm);
                     return restoreMeta(pm, tm.persistent());
                 }
@@ -1731,12 +1748,12 @@ public final class Core {
             }
             if (to instanceof PersistentArrayMap am) {
                 ITransientCollection tc = am.asTransient();
-                if (from instanceof IReduceInit ri) {
+                if (from instanceof clojure.lang.IReduceInit ri) {
                     tc = (ITransientCollection) ri.reduce(CONJ_BANG_RF, tc);
                     return restoreMeta(am, tc.persistent());
                 }
                 ISeq s = RT.seq(from);
-                if (s instanceof IReduceInit ri) {
+                if (s instanceof clojure.lang.IReduceInit ri) {
                     tc = (ITransientCollection) ri.reduce(CONJ_BANG_RF, tc);
                     return restoreMeta(am, tc.persistent());
                 }
@@ -1745,12 +1762,12 @@ public final class Core {
             }
             if (to instanceof PersistentHashSet ps) {
                 PersistentHashSet.TransientHashSet ts = ps.asTransient();
-                if (from instanceof IReduceInit ri) {
+                if (from instanceof clojure.lang.IReduceInit ri) {
                     ts = (PersistentHashSet.TransientHashSet) ri.reduce(CONJ_BANG_RF, ts);
                     return restoreMeta(ps, ts.persistent());
                 }
                 ISeq s = RT.seq(from);
-                if (s instanceof IReduceInit ri) {
+                if (s instanceof clojure.lang.IReduceInit ri) {
                     ts = (PersistentHashSet.TransientHashSet) ri.reduce(CONJ_BANG_RF, ts);
                     return restoreMeta(ps, ts.persistent());
                 }
@@ -1759,17 +1776,20 @@ public final class Core {
             }
             return reduce3(CONJ_RF, to, from);
         }
-        if (to instanceof PersistentVector pv) {
-            Fn rf = (Fn) xform.invoke(CONJ_BANG_RF);
-            Object acc = reduce3(rf, pv.asTransient(), from);
-            acc = rf.invoke(acc);
-            return restoreMeta(pv, ((PersistentVector.TransientVector) acc).persistent());
-        }
         if (to instanceof IEditableCollection ec) {
-            Fn rf = (Fn) xform.invoke(CONJ_BANG_RF);
+            final Object origTo = to;
+            Fn completingConjBang = new Fn() {
+                @Override public Object invoke() { return CONJ_BANG_RF.invoke(); }
+                @Override public Object invoke(Object acc) {
+                    Object p = (acc instanceof ITransientCollection tc) ? tc.persistent() : acc;
+                    return restoreMeta(origTo, p);
+                }
+                @Override public Object invoke(Object acc, Object x) { return RT.conjBang(acc, x); }
+                @Override public String getName() { return "conj!"; }
+            };
+            Fn rf = (Fn) xform.invoke(completingConjBang);
             Object acc = reduce3(rf, ec.asTransient(), from);
-            acc = rf.invoke(acc);
-            return restoreMeta(to, ((ITransientCollection) acc).persistent());
+            return rf.invoke(acc);
         }
         Fn rf = (Fn) xform.invoke(CONJ_RF);
         Object acc = reduce3(rf, to, from);
@@ -2547,6 +2567,74 @@ public final class Core {
                  "flatland.useful.map" -> true;
             default -> false;
         };
+    }
+
+    public static void loadResourcePath(String relPath) {
+        String rel = relPath;
+        if (rel.startsWith("/")) rel = rel.substring(1);
+        String[] exts = {".cljl", ".clj", ".cljc"};
+        ClassLoader loader = RT.baseLoader();
+        java.net.URL srcUrl = null;
+        String srcExt = "";
+        for (String ext : exts) {
+            java.net.URL u = loader.getResource(rel + ext);
+            if (u != null) {
+                srcUrl = u;
+                srcExt = ext;
+                break;
+            }
+        }
+        if (srcUrl == null) {
+            java.net.URL u = loader.getResource(rel);
+            if (u != null) {
+                srcUrl = u;
+                srcExt = "";
+            }
+        }
+        if (srcUrl != null) {
+            try (InputStream is = srcUrl.openStream()) {
+                Namespace savedNs = RT.currentNS();
+                Var.pushThreadBindings(Map.of(RT.CURRENT_NS, savedNs));
+                try {
+                    String src = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                    Compiler.load(src, rel + srcExt);
+                    return;
+                } finally {
+                    Var.popThreadBindings();
+                }
+            } catch (IOException e) {
+                throw RT.sneakyThrow(e);
+            }
+        }
+        if (!(RT.hasCustomRuntimeLoader() && RT.isStrictRuntimeLoader())) {
+            for (String prefix : new String[]{"", "src/", "lib/"}) {
+                for (String ext : exts) {
+                    String cand = prefix + rel + ext;
+                    Path p = Path.of(cand);
+                    if (Files.isRegularFile(p)) {
+                        try {
+                            Namespace savedNs = RT.currentNS();
+                            Var.pushThreadBindings(Map.of(RT.CURRENT_NS, savedNs));
+                            try {
+                                String src = Files.readString(p, StandardCharsets.UTF_8);
+                                Compiler.load(src, cand);
+                                return;
+                            } finally {
+                                Var.popThreadBindings();
+                            }
+                        } catch (IOException e) {
+                            throw RT.sneakyThrow(e);
+                        }
+                    }
+                }
+            }
+        }
+        String nsName = rel.replace('/', '.').replace('_', '-');
+        if (StdLib.ensureLoaded(nsName)) {
+            return;
+        }
+        throw RT.sneakyThrow(new java.io.FileNotFoundException(
+                "Could not locate " + rel + "__init.class, " + rel + ".clj or " + rel + ".cljc on classpath."));
     }
 
     public static void loadLib(String nsName) {
@@ -3437,7 +3525,13 @@ public final class Core {
                 || x instanceof Var || x instanceof clojure.lang.IPersistentCollection || x instanceof clojure.lang.ITransientCollection || x instanceof PersistentColl)); }
             case 44: { Object x = _a; return (x instanceof Var); }
             case 45: { Object x = _a; return (x instanceof Class<?>); }
-            case 46: { Object x = _a; return (RT.seq(x) == null); }
+            case 46: {
+                Object x = _a;
+                if (x == null) return Boolean.TRUE;
+                if (x instanceof Counted c) return c.count() == 0;
+                if (x instanceof clojure.lang.Counted c) return c.count() == 0;
+                return RT.seq(x) == null;
+            }
             case 47: { Object x = _a; return (x instanceof Reduced); }
             case 48: {
                 Object x = _a;
@@ -3515,11 +3609,10 @@ public final class Core {
             case 71: { Object o = _a; return ((long) RT.count(o)); }
             case 72: {
                 Object o = _a;
-            if (o instanceof IPersistentCollection pc) return pc.empty();
-            if (o instanceof PersistentColl pc) return pc.empty();
-            if (o instanceof String) return "";
-            return null;
-        
+                if (o instanceof IPersistentCollection pc) return pc.empty();
+                if (o instanceof clojure.lang.IPersistentCollection pc) return pc.empty();
+                if (o instanceof PersistentColl pc) return pc.empty();
+                return null;
             }
             case 73: { Object x = _a; return Repeat.create(x); }
             case 74: { Object f = _a; return (repeatedlyInfSeq((Fn) f)); }
@@ -3549,10 +3642,10 @@ public final class Core {
             case 82: { Object coll = _a; return (dedupeSeq(RT.seq(coll), new Object(), true)); }
             case 83: {
                 Object x = _a;
-            List<Object> out = new ArrayList<>();
-            flattenInto(x, out);
-            return PersistentList.create(out);
-        
+                if (!(x instanceof Sequential)) return PersistentList.EMPTY;
+                List<Object> out = new ArrayList<>();
+                flattenInto(x, out);
+                return PersistentList.create(out);
             }
             case 84: {
                 Object coll = _a; dorun(RT.seq(coll)); return coll; 
@@ -3651,7 +3744,7 @@ public final class Core {
     private static Object call1_3(int _id, Object _a) {
         switch (_id) {
             case 96: {
-                return FastSort.sort(_a);
+                return restoreMeta(_a, FastSort.sort(_a));
             }
             case 97: {
                 Object coll = _a;
@@ -3990,31 +4083,30 @@ public final class Core {
             case 15: { Object c = _a; Object i = _b; return (RT.nth(c, (int) Numbers.toLong(i))); }
             case 16: {
                 Object coll = _a; Object n = _b;
-            long k = Numbers.toLong(n);
-            ISeq s = RT.seq(coll);
-            while (s != null && k > 0) {
-                s = s.next();
-                k--;
-            }
-            return s;
-        
+                long k = ceilLong(n);
+                ISeq s = RT.seq(coll);
+                while (s != null && k > 0) {
+                    s = s.next();
+                    k--;
+                }
+                return s;
             }
             case 17: {
                 Object coll = _a; Object n = _b;
-            long k = Numbers.toLong(n);
-            ISeq s = RT.seq(coll);
-            while (s != null && k > 0) {
-                s = s.next();
-                k--;
-            }
-            return s == null ? PersistentList.EMPTY : s;
-        
+                long k = ceilLong(n);
+                if (k <= 0) return coll;
+                ISeq s = RT.seq(coll);
+                while (s != null && k > 0) {
+                    s = s.next();
+                    k--;
+                }
+                return s == null ? PersistentList.EMPTY : s;
             }
             case 18: { Object n = _a; Object x = _b; return Repeat.create(Numbers.toLong(n), x); }
             case 19: { Object n = _a; Object x = _b; return Repeat.create(Numbers.toLong(n), x); }
             case 20: { Object n = _a; Object f = _b; return (repeatedlyNSeq(Numbers.toLong(n), (Fn) f)); }
             case 21: { Object f = _a; Object x = _b; return Iterate.create((Fn) f, x); }
-            case 22: { Object n = _a; Object coll = _b; return (takeSeq(Numbers.toLong(n), RT.seq(coll))); }
+            case 22: { Object n = _a; Object coll = _b; return (takeSeq(ceilLong(n), RT.seq(coll))); }
             case 23: { Object pred = _a; Object coll = _b; return (takeWhileSeq((Fn) pred, RT.seq(coll))); }
             case 24: {
                 Object n = _a; Object coll = _b;
@@ -4035,7 +4127,7 @@ public final class Core {
             return q.isEmpty() ? null : PersistentList.create(new ArrayList<>(q));
         
             }
-            case 26: { Object n = _a; Object coll = _b; return (dropSeq(Numbers.toLong(n), coll)); }
+            case 26: { Object n = _a; Object coll = _b; return (dropSeq(ceilLong(n), coll)); }
             case 27: { Object pred = _a; Object coll = _b; return (dropWhileSeq((Fn) pred, coll)); }
             case 28: { Object n = _a; Object coll = _b; return (dropLastSeq((int) Numbers.toLong(n), coll)); }
             case 29: { Object f = _a; Object coll = _b; return (mapIndexedSeq((Fn) f, 0L, RT.seq(coll))); }
@@ -4184,10 +4276,12 @@ public final class Core {
             }
             case 51: {
                 Object proc = _a; Object coll = _b;
-            Fn f = (Fn) proc;
-            for (ISeq s = RT.seq(coll); s != null; s = s.next()) f.invoke(s.first());
-            return null;
-        
+                Fn f = (Fn) proc;
+                reduce3(Fn.of2("run!", (acc, x) -> {
+                    Object r = f.invoke(x);
+                    return r instanceof Reduced ? r : null;
+                }), null, coll);
+                return null;
             }
             case 52: { Object to = _a; Object from = _b; return (intoImpl(to, null, from)); }
             case 53: return RT.get(_a, _b);
@@ -4230,10 +4324,10 @@ public final class Core {
                 
             }
             case 60: {
-                return FastSort.sort(toComparator(_a), _b);
+                return restoreMeta(_b, FastSort.sort(toComparator(_a), _b));
             }
             case 61: {
-                return FastSort.sortBy((Fn) _a, _b);
+                return restoreMeta(_b, FastSort.sortBy((Fn) _a, _b));
             }
             case 62: { Object s = _a; Object start = _b; return (((String) s).substring((int) Numbers.toLong(start))); }
             case 63: { Object nsName = _a; Object name = _b; return (Symbol.intern((String) nsName, (String) name)); }
@@ -4398,7 +4492,7 @@ public final class Core {
             case 13: {
                 Object keyfn = _a; Object cmp = _b; Object coll = _c;
                     Fn kf = (Fn) keyfn;
-                    return FastSort.sortBy(kf, toComparator(cmp), coll);
+                    return restoreMeta(coll, FastSort.sortBy(kf, toComparator(cmp), coll));
                 
             }
             case 14: { Object s = _a; Object start = _b; Object end = _c; return (((String) s).substring((int) Numbers.toLong(start), (int) Numbers.toLong(end))); }

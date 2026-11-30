@@ -390,15 +390,7 @@ public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
     public Set<Object> keySet() {
         return new AbstractSet<>() {
             @Override public Iterator<Object> iterator() {
-                return new Iterator<>() {
-                    ISeq s = seq();
-                    @Override public boolean hasNext() { return s != null; }
-                    @Override public Object next() {
-                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                        s = s.next();
-                        return e.getKey();
-                    }
-                };
+                return keys();
             }
             @Override public int size() { return count; }
         };
@@ -408,17 +400,49 @@ public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
     public Collection<Object> values() {
         return new AbstractCollection<>() {
             @Override public Iterator<Object> iterator() {
-                return new Iterator<>() {
-                    ISeq s = seq();
-                    @Override public boolean hasNext() { return s != null; }
-                    @Override public Object next() {
-                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                        s = s.next();
-                        return e.getValue();
-                    }
-                };
+                return vals();
             }
             @Override public int size() { return count; }
+        };
+    }
+
+    public Iterator<Object> keys() {
+        return new Iterator<>() {
+            ISeq s = seq();
+            @Override public boolean hasNext() { return s != null; }
+            @Override public Object next() {
+                if (s == null) throw new NoSuchElementException();
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                s = s.next();
+                return e.getKey();
+            }
+        };
+    }
+
+    public Iterator<Object> vals() {
+        return new Iterator<>() {
+            ISeq s = seq();
+            @Override public boolean hasNext() { return s != null; }
+            @Override public Object next() {
+                if (s == null) throw new NoSuchElementException();
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                s = s.next();
+                return e.getValue();
+            }
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    public Iterator<Entry<Object, Object>> reverseIterator() {
+        return new Iterator<>() {
+            ISeq s = rseq();
+            @Override public boolean hasNext() { return s != null; }
+            @Override public Entry<Object, Object> next() {
+                if (s == null) throw new NoSuchElementException();
+                Entry<Object, Object> e = (Entry<Object, Object>) s.first();
+                s = s.next();
+                return e;
+            }
         };
     }
 

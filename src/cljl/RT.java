@@ -245,6 +245,8 @@ public final class RT {
         if (k1 instanceof Number n1 && k2 instanceof Number n2) {
             return Numbers.equiv(n1, n2);
         }
+        if (k1 instanceof ASeq s1) return s1.equiv(k2);
+        if (k2 instanceof ASeq s2) return s2.equiv(k1);
         return k1.equals(k2);
     }
 
@@ -830,6 +832,7 @@ public final class RT {
         if (coll.getClass().isArray()) return Array.get(coll, n);
         if (coll instanceof RandomAccess && coll instanceof List<?> l) return l.get(n);
         if (coll instanceof java.util.regex.Matcher m) {
+            m.start(); // throws IllegalStateException if no match attempted/found
             if (n < 0 || n > m.groupCount()) throw new IndexOutOfBoundsException("Index " + n + " out of bounds for matcher");
             return m.group(n);
         }
@@ -837,6 +840,10 @@ public final class RT {
             if (n == 0) return e.getKey();
             if (n == 1) return e.getValue();
             throw new IndexOutOfBoundsException();
+        }
+        if (coll instanceof IPersistentMap || coll instanceof IPersistentSet
+                || coll instanceof Map<?, ?> || coll instanceof Set<?>) {
+            throw new UnsupportedOperationException("nth not supported on this type: " + coll.getClass().getSimpleName());
         }
         if (n < 0) throw new IndexOutOfBoundsException("Index cannot be negative: " + n);
         if (coll instanceof PersistentList pl) {
@@ -878,12 +885,20 @@ public final class RT {
         if (coll.getClass().isArray()) return n < Array.getLength(coll) ? Array.get(coll, n) : notFound;
         if (coll instanceof RandomAccess && coll instanceof List<?> l) return n < l.size() ? l.get(n) : notFound;
         if (coll instanceof java.util.regex.Matcher m) {
-            return n <= m.groupCount() ? m.group(n) : notFound;
+            try {
+                return n <= m.groupCount() ? m.group(n) : notFound;
+            } catch (IllegalStateException e) {
+                return notFound;
+            }
         }
         if (coll instanceof Map.Entry<?, ?> e) {
             if (n == 0) return e.getKey();
             if (n == 1) return e.getValue();
             return notFound;
+        }
+        if (coll instanceof IPersistentMap || coll instanceof IPersistentSet
+                || coll instanceof Map<?, ?> || coll instanceof Set<?>) {
+            throw new UnsupportedOperationException("nth not supported on this type: " + coll.getClass().getSimpleName());
         }
         if (coll instanceof PersistentList pl) {
             if (n >= pl.count) return notFound;

@@ -91,6 +91,16 @@ public final class Iterate extends ASeq implements IReduce, IDrop, IPending {
     }
 
     @Override
+    public int hashCode() {
+        throw new UnsupportedOperationException("Cannot hash infinite sequence");
+    }
+
+    @Override
+    public int hasheq() {
+        throw new UnsupportedOperationException("Cannot hash infinite sequence");
+    }
+
+    @Override
     public Iterate withMeta(PersistentHashMap m) {
         if (this.meta == m) return this;
         return new Iterate(m, f, prevSeed, seed);

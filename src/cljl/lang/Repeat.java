@@ -97,6 +97,18 @@ public final class Repeat extends ASeq implements IReduce, IDrop {
     }
 
     @Override
+    public int hashCode() {
+        if (count == INFINITE) throw new UnsupportedOperationException("Cannot hash infinite sequence");
+        return super.hashCode();
+    }
+
+    @Override
+    public int hasheq() {
+        if (count == INFINITE) throw new UnsupportedOperationException("Cannot hash infinite sequence");
+        return super.hasheq();
+    }
+
+    @Override
     public Repeat withMeta(PersistentHashMap m) {
         if (this.meta == m) return this;
         return new Repeat(m, count, val);

@@ -148,7 +148,7 @@ public final class TypeAnalyzer {
             ValType hint = hintForSlot(s);
             this.slotTypes[s] = hint != ValType.ANY ? hint : ValType.ANY;
         }
-        if (ownerFn != null && ownerFn.getCaptured() != null && method.capturedLocalSlots.length > 0) {
+        if (ownerFn != null && ownerFn.getOriginNode() == null && ownerFn.getCaptured() != null && method.capturedLocalSlots.length > 0) {
             Object[][] allCap = ownerFn.getCaptured();
             int capIdx = method.isVariadic ? ownerFn.getFixedMethods().length : method.fixedArity;
             if (capIdx >= 0 && capIdx < allCap.length && allCap[capIdx] != null) {

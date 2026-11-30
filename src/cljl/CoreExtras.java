@@ -1960,26 +1960,33 @@ public final class CoreExtras {
             case 46: { Object x = _a; return (x instanceof ReaderConditional); }
             case 47: {
                 Object s = _a;
-            String str = (String) s;
-            if ("true".equals(str)) return Boolean.TRUE;
-            if ("false".equals(str)) return Boolean.FALSE;
-            return null;
-        
+                if (!(s instanceof String str)) {
+                    throw new IllegalArgumentException("Expected string, got " + (s == null ? "nil" : s.getClass().getName()));
+                }
+                if ("true".equals(str)) return Boolean.TRUE;
+                if ("false".equals(str)) return Boolean.FALSE;
+                return null;
             }
             case 48: {
                 Object s = _a;
-            try { return Long.parseLong((String) s); } catch (NumberFormatException e) { return null; }
-        
+                if (!(s instanceof String str)) {
+                    throw new IllegalArgumentException("Expected string, got " + (s == null ? "nil" : s.getClass().getName()));
+                }
+                try { return Long.parseLong(str); } catch (NumberFormatException e) { return null; }
             }
             case 49: {
                 Object s = _a;
-            try { return Double.parseDouble((String) s); } catch (NumberFormatException e) { return null; }
-        
+                if (!(s instanceof String str)) {
+                    throw new IllegalArgumentException("Expected string, got " + (s == null ? "nil" : s.getClass().getName()));
+                }
+                try { return Double.parseDouble(str); } catch (NumberFormatException e) { return null; }
             }
             case 50: {
                 Object s = _a;
-            try { return UUID.fromString((String) s); } catch (IllegalArgumentException e) { return null; }
-        
+                if (!(s instanceof String str)) {
+                    throw new IllegalArgumentException("Expected string, got " + (s == null ? "nil" : s.getClass().getName()));
+                }
+                try { return UUID.fromString(str); } catch (IllegalArgumentException e) { return null; }
             }
             case 51: {
                 Object a = _a;
@@ -2996,14 +3003,13 @@ public final class CoreExtras {
             }
             case 21: {
                 Object[] args = _args;
-            Fn step = (Fn) args[0];
-            Fn somef = RT.truthy(args.length > 1 ? getOpt(args, "somef") : null) ? (Fn) getOpt(args, "somef")
-                    : Fn.of1("some?", x -> x != null);
-            Fn vf = RT.truthy(getOpt(args, "vf")) ? (Fn) getOpt(args, "vf") : Fn.of1("identity", x -> x);
-            Fn kf = RT.truthy(getOpt(args, "kf")) ? (Fn) getOpt(args, "kf") : null;
-            Object initk = getOpt(args, "initk");
-            return iterationSeq(step, somef, vf, kf, initk, true);
-        
+                Fn step = (Fn) args[0];
+                Fn somef = RT.truthy(args.length > 1 ? getOpt(args, "somef") : null) ? (Fn) getOpt(args, "somef")
+                        : Fn.of1("some?", x -> x != null);
+                Fn vf = RT.truthy(getOpt(args, "vf")) ? (Fn) getOpt(args, "vf") : Fn.of1("identity", x -> x);
+                Fn kf = RT.truthy(getOpt(args, "kf")) ? (Fn) getOpt(args, "kf") : Fn.of1("identity", x -> x);
+                Object initk = getOpt(args, "initk");
+                return iterationSeq(step, somef, vf, kf, initk, true);
             }
             case 22: {
                 Object[] args = _args;
@@ -3193,11 +3199,13 @@ public final class CoreExtras {
             }
             Fn xf = (Fn) args[0];
             if (args.length == 2) {
-                return RT.seq(sequenceTransduce(xf, args[1]));
+                ISeq s = RT.seq(sequenceTransduce(xf, args[1]));
+                return s == null ? PersistentList.EMPTY : s;
             }
             Object[] colls = new Object[args.length - 1];
             System.arraycopy(args, 1, colls, 0, colls.length);
-            return RT.seq(sequenceTransduceMulti(xf, colls));
+            ISeq s = RT.seq(sequenceTransduceMulti(xf, colls));
+            return s == null ? PersistentList.EMPTY : s;
         
             }
             case 31: {
@@ -3226,14 +3234,22 @@ public final class CoreExtras {
         switch (_id) {
             case 32: {
                 Object[] args = _args;
-            for (Object pathObj : args) {
-                String p = pathObj.toString();
-                if (p.startsWith("/")) p = p.substring(1);
-                String nsName = p.replace('/', '.').replace('_', '-');
-                Core.loadLib(nsName);
-            }
-            return null;
-        
+                String nsPath = RT.currentNS().name.name.replace('.', '/').replace('-', '_');
+                int lastSlash = nsPath.lastIndexOf('/');
+                String rootDir = lastSlash >= 0 ? nsPath.substring(0, lastSlash) : "";
+                for (Object pathObj : args) {
+                    String p = pathObj.toString();
+                    String full;
+                    if (p.startsWith("/")) {
+                        full = p.substring(1);
+                    } else if (rootDir.isEmpty()) {
+                        full = p;
+                    } else {
+                        full = rootDir + "/" + p;
+                    }
+                    Core.loadResourcePath(full);
+                }
+                return null;
             }
             case 33: {
                 Object[] args = _args;
@@ -4237,9 +4253,12 @@ public final class CoreExtras {
                     }
                     PersistentVector v = PersistentVector.create(buf);
                     buf.clear();
-                    buf.add(x);
                     prev = k;
-                    return r.invoke(acc, v);
+                    Object ret = r.invoke(acc, v);
+                    if (!(ret instanceof Reduced)) {
+                        buf.add(x);
+                    }
+                    return ret;
                 }
             };
         

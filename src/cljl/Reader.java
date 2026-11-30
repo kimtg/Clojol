@@ -200,6 +200,10 @@ public final class Reader {
 
     public Reader(java.io.Reader reader, String filename, Map<?, ?> opts) {
         this(new StreamSource(reader), filename, opts);
+        if (reader instanceof clojure.lang.LineNumberingPushbackReader lnr) {
+            this.line = lnr.getLineNumber();
+            this.col = lnr.getColumnNumber();
+        }
     }
 
     private Reader(CharSource source, String filename, Map<?, ?> opts) {

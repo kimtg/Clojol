@@ -92,6 +92,16 @@ public final class Cycle extends ASeq implements IReduce, IDrop {
     }
 
     @Override
+    public int hashCode() {
+        throw new UnsupportedOperationException("Cannot hash infinite sequence");
+    }
+
+    @Override
+    public int hasheq() {
+        throw new UnsupportedOperationException("Cannot hash infinite sequence");
+    }
+
+    @Override
     public Cycle withMeta(PersistentHashMap m) {
         if (this.meta == m) return this;
         return new Cycle(m, all, prev, current);

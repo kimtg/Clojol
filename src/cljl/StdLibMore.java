@@ -431,7 +431,10 @@ public final class StdLibMore {
             Object sym = RT.get(triage, Keyword.intern("clojure.error", "symbol"));
             Object src = RT.get(triage, Keyword.intern("clojure.error", "source"));
             Object line = RT.get(triage, Keyword.intern("clojure.error", "line"));
-            String prefix = switch (phase instanceof Keyword kw ? kw.getName() : "execution") {
+            Object col = RT.get(triage, Keyword.intern("clojure.error", "column"));
+            String nl = System.lineSeparator();
+            String phaseName = phase instanceof Keyword kw ? kw.getName() : "execution";
+            String prefix = switch (phaseName) {
                 case "read-source" -> "Syntax error reading source";
                 case "macro-syntax-check" -> "Syntax error macroexpanding";
                 case "macroexpansion" -> "Unexpected error macroexpanding";
@@ -440,18 +443,71 @@ public final class StdLibMore {
                 case "print-eval-result" -> "Error printing return value";
                 default -> "Execution error";
             };
+            String simpleCls = null;
+            if (cls != null) {
+                String clsStr = cls.toString();
+                if (!"clojure.lang.ExceptionInfo".equals(clsStr)
+                        && !"java.lang.RuntimeException".equals(clsStr)
+                        && !"java.lang.Exception".equals(clsStr)) {
+                    int dot = clsStr.lastIndexOf('.');
+                    simpleCls = dot >= 0 ? clsStr.substring(dot + 1) : clsStr;
+                }
+            }
+            String srcStr = src != null ? src.toString() : "REPL";
+            String lineStr = line != null ? line.toString() : "1";
             StringBuilder sb = new StringBuilder(prefix);
-            if (cls != null) sb.append(" (").append(cls).append(")");
-            if (sym != null) sb.append(" ").append(sym);
-            if (src != null) {
-                sb.append(" at (").append(src);
-                if (line != null) sb.append(":").append(line);
-                sb.append(")");
+            if (simpleCls != null) sb.append(" (").append(simpleCls).append(")");
+            if ("execution".equals(phaseName) || "print-eval-result".equals(phaseName)) {
+                sb.append(" at ");
+                if (sym != null) sb.append(sym).append(" ");
+                sb.append("(").append(srcStr).append(":").append(lineStr);
+                if (col != null) sb.append(":").append(col);
+                sb.append(").").append(nl);
+            } else {
+                if (sym != null) sb.append(" ").append(sym);
+                sb.append(" at (").append(srcStr).append(":").append(lineStr);
+                if (col != null) sb.append(":").append(col);
+                sb.append(").").append(nl);
             }
             if (cause != null && !String.valueOf(cause).isEmpty()) {
-                sb.append(": ").append(cause);
+                sb.append(cause).append(nl);
             }
             return sb.toString();
+        }));
+        ns.intern("java-loc->source", Fn.of2("java-loc->source", (clsSym, methodSym) -> {
+            String c = String.valueOf(clsSym);
+            String m = String.valueOf(methodSym);
+            if ("invoke".equals(m) || "invokeStatic".equals(m) || "doInvoke".equals(m) || "invokePrim".equals(m)) {
+                int dollar = c.indexOf('$');
+                if (dollar >= 0) {
+                    String nsPart = Compiler.demunge(c.substring(0, dollar));
+                    String fnPart = c.substring(dollar + 1).replaceFirst("__\\d+$", "");
+                    String[] segs = fnPart.split("\\$", -1);
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < segs.length; i++) {
+                        if (i > 0) sb.append('$');
+                        sb.append(Compiler.demunge(segs[i]));
+                    }
+                    return Symbol.intern(nsPart, sb.toString());
+                }
+            }
+            return Symbol.intern(c, m);
+        }));
+        ns.intern("renumbering-read", Fn.of3("renumbering-read", (opts, rdrObj, initLineObj) -> {
+            java.io.Reader rdr = (java.io.Reader) rdrObj;
+            Map<?, ?> optsMap = opts instanceof Map<?, ?> m ? m : null;
+            if (rdr instanceof clojure.lang.LineNumberingPushbackReader lnr) {
+                int origLine = lnr.getLineNumber();
+                int baseLine = ((Number) initLineObj).intValue();
+                lnr.setLineNumber(baseLine);
+                try {
+                    return Reader.readFromStream(optsMap, lnr);
+                } finally {
+                    int delta = lnr.getLineNumber() - baseLine;
+                    lnr.setLineNumber(origLine + delta);
+                }
+            }
+            return Reader.readFromStream(optsMap, rdr);
         }));
         ns.intern("err->msg", Fn.of1("err->msg", e -> {
             Fn triageFn = (Fn) ns.findInternedVar(Symbol.intern("ex-triage")).deref();

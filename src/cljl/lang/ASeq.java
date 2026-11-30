@@ -129,6 +129,23 @@ public abstract class ASeq extends clojure.lang.ASeq implements ISeq, IObj, Sequ
         ISeq ms = RT.seq(obj);
         ISeq s = this.seq();
         while (s != null) {
+            if (ms == null || !Objects.equals(s.first(), ms.first())) return false;
+            s = s.next();
+            ms = ms.next();
+        }
+        return ms == null;
+    }
+
+    public boolean equiv(Object obj) {
+        if (this == obj) return true;
+        if (!(obj instanceof Seqable || obj instanceof List<?>)) return false;
+        if (obj instanceof IPersistentMap || obj instanceof IPersistentSet
+                || obj instanceof Map<?, ?> || obj instanceof Set<?>) {
+            return false;
+        }
+        ISeq ms = RT.seq(obj);
+        ISeq s = this.seq();
+        while (s != null) {
             if (ms == null || !RT.equiv(s.first(), ms.first())) return false;
             s = s.next();
             ms = ms.next();

@@ -3196,6 +3196,9 @@ public final class Compiler {
         public final FnMethod variadicMethod;
         public final String sourceFile;
         public final Var ownerVar;
+        public volatile java.lang.invoke.MethodHandle cachedJitCtorMH;
+        public volatile boolean jitCacheFailed;
+        public final AtomicInteger jitCalls = new AtomicInteger(0);
 
         public FnNode(String name, boolean isNamed, FnMethod[] fixedMethods, FnMethod variadicMethod) {
             this(name, isNamed, fixedMethods, variadicMethod, null);
@@ -3230,8 +3233,16 @@ public final class Compiler {
                 }
                 captured[fixedMethods.length] = caps;
             }
-            CompiledFn cf = new CompiledFn(name, isNamed, fixedMethods, variadicMethod, captured, null, sourceFile);
+            CompiledFn cf = new CompiledFn(name, isNamed, fixedMethods, variadicMethod, captured, null, sourceFile, this);
             if (ownerVar != null) cf.setOwnerVar(ownerVar);
+            java.lang.invoke.MethodHandle mh = cachedJitCtorMH;
+            if (mh != null) {
+                try {
+                    Fn j = (Fn) mh.invokeExact(captured, name, cf);
+                    cf.setPrecompiledJit(j);
+                    return cf.hasExplicitPrimitiveHints() ? j : cf;
+                } catch (Throwable ignored) {}
+            }
             return cf.hasExplicitPrimitiveHints() ? cf.ensureJit() : cf;
         }
     }
@@ -3263,7 +3274,7 @@ public final class Compiler {
                     throw new java.io.InvalidObjectException("Unknown serialized fn template: " + templateId);
                 }
                 CompiledFn copy = new CompiledFn(tpl.name__, tpl.isNamed__, tpl.fixedMethods__,
-                        tpl.variadicMethod__, captured, meta, tpl.sourceFile__);
+                        tpl.variadicMethod__, captured, meta, tpl.sourceFile__, tpl.originNode__);
                 if (tpl.ownerVar__ != null) copy.setOwnerVar(tpl.ownerVar__);
                 return copy;
             }
@@ -3285,6 +3296,7 @@ public final class Compiler {
         private Object[][] captured;
         private final PersistentHashMap __meta;
         private final String sourceFile__;
+        private final FnNode originNode__;
         private volatile Var ownerVar__;
         private volatile Fn jitFn__;
         private final AtomicInteger calls__ = new AtomicInteger(0);
@@ -3296,7 +3308,7 @@ public final class Compiler {
                 FnMethod[] fixedMethods,
                 FnMethod variadicMethod,
                 Object[][] captured) {
-            this(name, isNamed, fixedMethods, variadicMethod, captured, null, null);
+            this(name, isNamed, fixedMethods, variadicMethod, captured, null, null, null);
         }
 
         public CompiledFn(
@@ -3306,7 +3318,7 @@ public final class Compiler {
                 FnMethod variadicMethod,
                 Object[][] captured,
                 PersistentHashMap meta) {
-            this(name, isNamed, fixedMethods, variadicMethod, captured, meta, null);
+            this(name, isNamed, fixedMethods, variadicMethod, captured, meta, null, null);
         }
 
         public CompiledFn(
@@ -3317,6 +3329,18 @@ public final class Compiler {
                 Object[][] captured,
                 PersistentHashMap meta,
                 String sourceFile) {
+            this(name, isNamed, fixedMethods, variadicMethod, captured, meta, sourceFile, null);
+        }
+
+        public CompiledFn(
+                String name,
+                boolean isNamed,
+                FnMethod[] fixedMethods,
+                FnMethod variadicMethod,
+                Object[][] captured,
+                PersistentHashMap meta,
+                String sourceFile,
+                FnNode originNode) {
             this.name__ = name;
             this.isNamed__ = isNamed;
             this.fixedMethods__ = fixedMethods;
@@ -3324,12 +3348,14 @@ public final class Compiler {
             this.captured = captured;
             this.__meta = meta;
             this.sourceFile__ = sourceFile;
+            this.originNode__ = originNode;
         }
 
         public FnMethod[] getFixedMethods() { return fixedMethods__; }
         public FnMethod getVariadicMethod() { return variadicMethod__; }
         public Object[][] getCaptured() { return captured; }
         public String getSourceFile() { return sourceFile__; }
+        public FnNode getOriginNode() { return originNode__; }
         public Var getOwnerVar() { return ownerVar__; }
         public void setOwnerVar(Var ownerVar) { this.ownerVar__ = ownerVar; }
 
@@ -3393,9 +3419,29 @@ public final class Compiler {
             return this;
         }
 
+        void setPrecompiledJit(Fn j) {
+            this.jitFn__ = j;
+            this.jitAttempted__ = true;
+        }
+
         private void maybeCompileJit() {
             if (jitAttempted__) return;
-            int c = calls__.incrementAndGet();
+            FnNode origin = originNode__;
+            if (origin != null) {
+                java.lang.invoke.MethodHandle mh = origin.cachedJitCtorMH;
+                if (mh != null) {
+                    try {
+                        jitFn__ = (Fn) mh.invokeExact(captured, name__, this);
+                        jitAttempted__ = true;
+                        return;
+                    } catch (Throwable ignored) {}
+                }
+                if (origin.jitCacheFailed) {
+                    jitAttempted__ = true;
+                    return;
+                }
+            }
+            int c = (origin != null ? origin.jitCalls : calls__).incrementAndGet();
             if (c < JIT_THRESHOLD && (c != 1 || !hasLoop())) {
                 return;
             }
@@ -3814,7 +3860,7 @@ public final class Compiler {
         @Override public PersistentHashMap meta() { return __meta; }
         @Override public CompiledFn withMeta(PersistentHashMap m) {
             if (this.__meta == m) return this;
-            CompiledFn copy = new CompiledFn(name__, isNamed__, fixedMethods__, variadicMethod__, captured, m, sourceFile__);
+            CompiledFn copy = new CompiledFn(name__, isNamed__, fixedMethods__, variadicMethod__, captured, m, sourceFile__, originNode__);
             copy.ownerVar__ = this.ownerVar__;
             copy.jitFn__ = this.jitFn__;
             copy.jitAttempted__ = this.jitAttempted__;

@@ -456,7 +456,24 @@ public final class BytecodeJIT {
     }
 
     public static Fn compile(CompiledFn cf) {
-        if (!canCompile(cf)) return null;
+        FnNode origin = cf.getOriginNode();
+        boolean canCache = origin != null
+                && cf.getOwnerVar() == origin.ownerVar
+                && !(RT.FN_LOADER.get() instanceof clojure.lang.DynamicClassLoader)
+                && !(Compiler.LOADER.get() instanceof clojure.lang.DynamicClassLoader);
+        if (canCache) {
+            if (origin.jitCacheFailed) return null;
+            java.lang.invoke.MethodHandle cached = origin.cachedJitCtorMH;
+            if (cached != null) {
+                try {
+                    return (Fn) cached.invokeExact(cf.getCaptured(), cf.getName(), cf);
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (!canCompile(cf)) {
+            if (canCache) origin.jitCacheFailed = true;
+            return null;
+        }
         try {
             COMPILE_COUNT.incrementAndGet();
             int id = CLASS_ID.incrementAndGet();
@@ -480,6 +497,14 @@ public final class BytecodeJIT {
                 Class<?> cls = defineJitClass(binaryName, bytecode);
                 Constructor<?> ctor = cls.getConstructor(
                         Object[][].class, String.class, CompiledFn.class);
+                if (canCache) {
+                    java.lang.invoke.MethodHandle mh = java.lang.invoke.MethodHandles.publicLookup()
+                            .unreflectConstructor(ctor)
+                            .asType(java.lang.invoke.MethodType.methodType(
+                                    Fn.class, Object[][].class, String.class, CompiledFn.class));
+                    origin.cachedJitCtorMH = mh;
+                    return (Fn) mh.invokeExact(cf.getCaptured(), cf.getName(), cf);
+                }
                 return (Fn) ctor.newInstance(cf.getCaptured(), cf.getName(), cf);
             } finally {
                 if (hasConsts) PENDING_CONSTS.remove(internalName);
@@ -488,6 +513,7 @@ public final class BytecodeJIT {
             if (STRICT_JIT) {
                 throw new RuntimeException("BytecodeJIT compilation failed for " + cf.getName(), t);
             }
+            if (canCache) origin.jitCacheFailed = true;
             return null;
         }
     }
@@ -601,8 +627,16 @@ public final class BytecodeJIT {
     }
 
     public static Fn instantiateFn(FnNode fnNode, Object[][] captured) {
-        CompiledFn cf = new CompiledFn(fnNode.name, fnNode.isNamed, fnNode.fixedMethods, fnNode.variadicMethod, captured, null, fnNode.sourceFile);
+        CompiledFn cf = new CompiledFn(fnNode.name, fnNode.isNamed, fnNode.fixedMethods, fnNode.variadicMethod, captured, null, fnNode.sourceFile, fnNode);
         if (fnNode.ownerVar != null) cf.setOwnerVar(fnNode.ownerVar);
+        java.lang.invoke.MethodHandle mh = fnNode.cachedJitCtorMH;
+        if (mh != null) {
+            try {
+                Fn j = (Fn) mh.invokeExact(captured, fnNode.name, cf);
+                cf.setPrecompiledJit(j);
+                return cf.hasExplicitPrimitiveHints() ? j : cf;
+            } catch (Throwable ignored) {}
+        }
         return cf.hasExplicitPrimitiveHints() ? cf.ensureJit() : cf;
     }
 

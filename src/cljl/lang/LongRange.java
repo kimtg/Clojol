@@ -57,6 +57,23 @@ public final class LongRange extends ASeq implements IChunkedSeq, Counted, IRedu
         return new LongRange(null, start, end, step, cnt);
     }
 
+    public static ISeq create(long end) {
+        return create(0L, end, 1L);
+    }
+
+    public static ISeq create(long start, long end) {
+        return create(start, end, 1L);
+    }
+
+    public static ISeq create(long start, long end, long step) {
+        if (step == 0L) {
+            return start == end ? PersistentList.EMPTY : Repeat.create(Long.valueOf(start));
+        }
+        ISeq lr = createOrNull(start, end, step);
+        if (lr != null) return lr;
+        return Range.create(Long.valueOf(start), Long.valueOf(end), Long.valueOf(step));
+    }
+
     @Override
     public int count() {
         return count;
