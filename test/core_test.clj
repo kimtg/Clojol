@@ -1350,29 +1350,20 @@
       (is (thrown? java.io.NotSerializableException (serialize inc)))
       (is (thrown? java.io.NotSerializableException (serialize eval))))
 
-    (testing "Generated proxy classes over Serializable superclasses reject Java serialization/deserialization by default"
+    (testing "Generated proxy classes over Serializable superclasses always reject Java serialization"
       (let [p (proxy [javax.swing.table.AbstractTableModel] []
                 (getRowCount [] 0)
                 (getColumnCount [] 0)
                 (getValueAt [r c] nil))
-            e (proxy [java.lang.Exception] ["test"])
-            cl (.getClassLoader (class e))]
+            e (proxy [java.lang.Exception] ["test"])]
         (is (thrown? java.io.NotSerializableException (serialize p)))
         (is (thrown? java.io.NotSerializableException (serialize e)))
-        ;; Even if a proxy is serialized under -Dclojure.serializable.fns=true,
-        ;; deserialization without the flag is blocked AND __mappings is transient.
-        (let [bs (try
-                   (System/setProperty "clojure.serializable.fns" "true")
-                   (serialize e)
-                   (finally
-                     (System/clearProperty "clojure.serializable.fns")))]
-          (is (thrown? java.io.NotSerializableException (deserialize-with cl bs)))
-          (let [restored (try
-                           (System/setProperty "clojure.serializable.fns" "true")
-                           (deserialize-with cl bs)
-                           (finally
-                             (System/clearProperty "clojure.serializable.fns")))]
-            (is (nil? (proxy-mappings restored)))))))
+        (try
+          (System/setProperty "clojure.serializable.fns" "true")
+          (is (thrown? java.io.NotSerializableException (serialize p)))
+          (is (thrown? java.io.NotSerializableException (serialize e)))
+          (finally
+            (System/clearProperty "clojure.serializable.fns")))))
 
     (testing "Ratio Java serialization round-trip preserves invariants"
       (let [r 3/7
@@ -2930,7 +2921,8 @@
     (is (thrown? Exception (read-string "::no-such-alias-xyz/k")))
     (is (thrown? IllegalArgumentException (read-string "#{1 1}")))
     (is (thrown? Exception (clojure.edn/read-string "::foo")))
-    (is (thrown? Exception (clojure.edn/read-string "##Inf")))
+    (is (= Double/POSITIVE_INFINITY (clojure.edn/read-string "##Inf")))
+    (is (thrown? Exception (clojure.edn/read-string "##Foo")))
     (is (thrown? Exception (read-string "#(+ %0 1)")))
     ;; Clojure 1.12 interop: ambiguity, dot param-tags, varargs, Class/1, unresolved Class/missing
     (is (thrown? Exception (eval 'Math/abs)))

@@ -2996,9 +2996,10 @@ public final class Core {
                 .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(
                         PersistentVector.createOwning(Symbol.intern("test"), Symbol.intern("&"), Symbol.intern("body"))))
                 .assoc(Keyword.intern("doc"), "Evaluates test. If logical true, evaluates body in an implicit do.")
+                .assoc(Keyword.intern("added"), "1.0")
                 .assoc(Keyword.intern("file"), "clojure/core.clj")
-                .assoc(Keyword.intern("line"), 480L)
-                .assoc(Keyword.intern("column"), 1L));
+                .assoc(Keyword.intern("line"), Integer.valueOf(480))
+                .assoc(Keyword.intern("column"), Integer.valueOf(1)));
 
         defMacro(ns, "when-not", new CoreFnV(78, "when-not"));
 

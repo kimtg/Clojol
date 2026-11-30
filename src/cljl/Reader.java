@@ -218,7 +218,7 @@ public final class Reader {
         if (opts != null) {
             Object rc = opts.get(Keyword.intern("read-cond"));
             this.readCondPreserve = !ednMode && Keyword.intern("preserve").equals(rc);
-            this.readCondAllowed = !ednMode && (rc == null || Keyword.intern("allow").equals(rc) || this.readCondPreserve);
+            this.readCondAllowed = !ednMode && (Keyword.intern("allow").equals(rc) || this.readCondPreserve);
             Object feats = opts.get(Keyword.intern("features"));
             this.features = (feats instanceof Set<?> set) ? (Set<Object>) set : null;
             Object readersObj = opts.get(Keyword.intern("readers"));
@@ -266,7 +266,7 @@ public final class Reader {
 
     public static Object readString(String s) {
         if (s == null) return null;
-        Reader r = new Reader(s, "<string>");
+        Reader r = new Reader(new StringSource(s), "<string>", Collections.emptyMap());
         return r.readForm(true, null);
     }
 
@@ -275,7 +275,7 @@ public final class Reader {
             if (eofIsError) throw new RuntimeException("EOF while reading");
             return eofValue;
         }
-        Reader r = new Reader(s, "<string>");
+        Reader r = new Reader(new StringSource(s), "<string>", Collections.emptyMap());
         return r.readForm(eofIsError, eofValue);
     }
 
@@ -283,7 +283,7 @@ public final class Reader {
         if (s == null) return extractEofValue(opts, true, null);
         boolean eofIsError = isEofError(opts, true);
         Object eofValue = extractEofValue(opts, eofIsError, null);
-        Reader r = new Reader(new StringSource(s), "<string>", opts);
+        Reader r = new Reader(new StringSource(s), "<string>", opts != null ? opts : Collections.emptyMap());
         return r.readForm(eofIsError, eofValue);
     }
 
@@ -292,7 +292,7 @@ public final class Reader {
             if (eofIsError) throw new RuntimeException("EOF while reading");
             return eofValue;
         }
-        Reader r = new Reader(stream, "<stream>", opts);
+        Reader r = new Reader(stream, "<stream>", opts != null ? opts : Collections.emptyMap());
         try {
             return r.readForm(eofIsError, eofValue);
         } finally {
@@ -484,13 +484,15 @@ public final class Reader {
         };
     }
 
+    private int delimitedDepth = 0;
+
     private Object readList(int startLine, int startCol) {
         List<Object> items = readDelimited(')');
         ISeq list = PersistentList.create(items);
         if (list instanceof PersistentList pl) {
             IPersistentMap orderedMeta = RT.mapUniqueKeys(
-                    LINE_KW, (long) startLine,
-                    COLUMN_KW, (long) startCol);
+                    LINE_KW, Integer.valueOf(startLine),
+                    COLUMN_KW, Integer.valueOf(startCol));
             return pl.withMeta(PersistentHashMap.fromMap(orderedMeta));
         }
         return list;
@@ -516,22 +518,27 @@ public final class Reader {
 
     private List<Object> readDelimited(char endChar) {
         List<Object> list = new ArrayList<>();
-        while (true) {
-            skipWhitespaceAndComments();
-            if (peek() == -1) {
-                throw readerError("EOF while reading, expected '" + endChar + "'");
+        delimitedDepth++;
+        try {
+            while (true) {
+                skipWhitespaceAndComments();
+                if (peek() == -1) {
+                    throw readerError("EOF while reading, expected '" + endChar + "'");
+                }
+                if (peek() == endChar) {
+                    readChar();
+                    return list;
+                }
+                Object item = readNext(true, null);
+                if (item == DISCARD) continue;
+                if (item instanceof SpliceResult sr) {
+                    list.addAll(sr.items);
+                } else {
+                    list.add(item);
+                }
             }
-            if (peek() == endChar) {
-                readChar();
-                return list;
-            }
-            Object item = readNext(true, null);
-            if (item == DISCARD) continue;
-            if (item instanceof SpliceResult sr) {
-                list.addAll(sr.items);
-            } else {
-                list.add(item);
-            }
+        } finally {
+            delimitedDepth--;
         }
     }
 
@@ -543,7 +550,7 @@ public final class Reader {
             if (c == '"') return sb.toString();
             if (c == '\\') {
                 int esc = readChar();
-                if (esc == -1) throw readerError("EOF while reading string escape");
+                if (esc == -1) throw readerError("EOF while reading string");
                 switch (esc) {
                     case 't' -> sb.append('\t');
                     case 'r' -> sb.append('\r');
@@ -553,22 +560,51 @@ public final class Reader {
                     case 'b' -> sb.append('\b');
                     case 'f' -> sb.append('\f');
                     case 'u' -> {
-                        StringBuilder hex = new StringBuilder(4);
-                        for (int i = 0; i < 4; i++) {
-                            int hc = readChar();
-                            if (hc == -1) throw readerError("Invalid unicode escape");
-                            hex.append((char) hc);
+                        int first = readChar();
+                        if (first == -1 || first == '"') {
+                            throw readerError("Invalid unicode escape: \\u");
                         }
-                        sb.append((char) Integer.parseInt(hex.toString(), 16));
+                        if (Character.digit((char) first, 16) == -1) {
+                            throw readerError("Invalid unicode escape: \\u" + (char) first);
+                        }
+                        int val = Character.digit((char) first, 16);
+                        int count = 1;
+                        for (int i = 1; i < 4; i++) {
+                            int hc = peek();
+                            if (hc == -1 || hc == '"') {
+                                throw readerError("Invalid character length: " + count + ", should be: 4");
+                            }
+                            readChar();
+                            int d = Character.digit((char) hc, 16);
+                            if (d == -1) {
+                                throw readerError("Invalid digit: " + (char) hc);
+                            }
+                            val = (val << 4) + d;
+                            count++;
+                        }
+                        sb.append((char) val);
                     }
                     default -> {
-                        if (esc >= '0' && esc <= '7') {
-                            StringBuilder oct = new StringBuilder();
-                            oct.append((char) esc);
-                            for (int i = 0; i < 2 && peek() >= '0' && peek() <= '7'; i++) {
-                                oct.append((char) readChar());
+                        if (esc >= '0' && esc <= '9') {
+                            int d0 = Character.digit((char) esc, 8);
+                            if (d0 == -1) {
+                                throw readerError("Invalid digit: " + (char) esc);
                             }
-                            sb.append((char) Integer.parseInt(oct.toString(), 8));
+                            int val = d0;
+                            for (int i = 1; i < 3; i++) {
+                                int p = peek();
+                                if (p == -1 || p == '"' || p == '\\' || isWhitespace(p)) break;
+                                readChar();
+                                int d = Character.digit((char) p, 8);
+                                if (d == -1) {
+                                    throw readerError("Invalid digit: " + (char) p);
+                                }
+                                val = (val << 3) + d;
+                            }
+                            if (val > 0377) {
+                                throw readerError("Octal escape sequence must be in range [0, 377]");
+                            }
+                            sb.append((char) val);
                         } else {
                             throw readerError("Unsupported escape character: \\" + (char) esc);
                         }
@@ -600,11 +636,38 @@ public final class Reader {
             case "formfeed" -> '\f';
             case "return" -> '\r';
             default -> {
-                if (token.startsWith("u") && token.length() == 5) {
-                    yield (char) Integer.parseInt(token.substring(1), 16);
+                if (token.startsWith("u")) {
+                    if (token.length() != 5) {
+                        throw readerError("Invalid unicode character: \\" + token);
+                    }
+                    int val = 0;
+                    for (int i = 1; i < 5; i++) {
+                        char ch = token.charAt(i);
+                        int d = Character.digit(ch, 16);
+                        if (d == -1) throw readerError("Invalid digit: " + ch);
+                        val = (val << 4) + d;
+                    }
+                    if (val >= 0xD800 && val <= 0xDFFF) {
+                        throw readerError("Invalid character constant: \\" + token);
+                    }
+                    yield (char) val;
                 }
-                if (token.startsWith("o") && token.length() <= 4) {
-                    yield (char) Integer.parseInt(token.substring(1), 8);
+                if (token.startsWith("o")) {
+                    int len = token.length() - 1;
+                    if (len > 3) {
+                        throw readerError("Invalid octal escape sequence length: " + len);
+                    }
+                    int val = 0;
+                    for (int i = 1; i < token.length(); i++) {
+                        char ch = token.charAt(i);
+                        int d = Character.digit(ch, 8);
+                        if (d == -1) throw readerError("Invalid digit: " + ch);
+                        val = (val << 3) + d;
+                    }
+                    if (val > 0377) {
+                        throw readerError("Octal escape sequence must be in range [0, 377]");
+                    }
+                    yield (char) val;
                 }
                 throw readerError("Unsupported character: \\" + token);
             }
@@ -673,10 +736,7 @@ public final class Reader {
                 yield readConditional();
             }
             case ':' -> readNamespacedMap();
-            case '#' -> {
-                if (ednMode) throw readerError("No EDN dispatch macro for: #");
-                yield readSymbolicValue();
-            }
+            case '#' -> readSymbolicValue();
             case '=' -> {
                 if (ednMode) throw readerError("No EDN dispatch macro for: =");
                 yield readEval();
@@ -829,6 +889,9 @@ public final class Reader {
     private int suppressReadDepth = 0;
 
     private Object readConditional() {
+        if (!readCondAllowed) {
+            throw readerError("Conditional read not allowed");
+        }
         boolean splicing = false;
         if (peek() == '@') {
             readChar();
@@ -838,13 +901,27 @@ public final class Reader {
         if (readChar() != '(') {
             throw readerError("Reader conditional body must be a list");
         }
-        if (!readCondAllowed) {
-            throw readerError("Conditional read not allowed");
-        }
+        Keyword elseKw = Keyword.intern("else");
+        Keyword noneKw = Keyword.intern("none");
         if (readCondPreserve) {
-            List<Object> pairs = readDelimited(')');
+            List<Object> pairs;
+            suppressReadDepth++;
+            try {
+                pairs = readDelimited(')');
+            } finally {
+                suppressReadDepth--;
+            }
             if ((pairs.size() & 1) != 0) {
                 throw readerError("Reader conditional requires an even number of forms");
+            }
+            for (int i = 0; i < pairs.size(); i += 2) {
+                Object feat = pairs.get(i);
+                if (!(feat instanceof Keyword)) {
+                    throw readerError("Feature should be a keyword: " + feat);
+                }
+                if (feat == elseKw || feat == noneKw) {
+                    throw readerError("Feature name " + feat + " is reserved");
+                }
             }
             return ReaderConditional.create(PersistentList.create(pairs), splicing);
         }
@@ -872,6 +949,12 @@ public final class Reader {
             }
             Object feat = readNext(true, null);
             if (feat == DISCARD) continue;
+            if (!(feat instanceof Keyword)) {
+                throw readerError("Feature should be a keyword: " + feat);
+            }
+            if (feat == elseKw || feat == noneKw) {
+                throw readerError("Feature name " + feat + " is reserved");
+            }
             skipWhitespaceAndComments();
             if (peek() == -1 || peek() == ')') {
                 throw readerError("Reader conditional requires an even number of forms");
@@ -894,6 +977,12 @@ public final class Reader {
         }
         if (!found) return DISCARD;
         if (splicing) {
+            if (!(matchedExpr instanceof List<?>)) {
+                throw readerError("Spliced form list in read-cond-splicing must implement java.util.List");
+            }
+            if (delimitedDepth == 0) {
+                throw readerError("Reader conditional splicing not allowed at the top level");
+            }
             List<Object> items = new ArrayList<>();
             for (ISeq s = RT.seq(matchedExpr); s != null; s = s.next()) {
                 items.add(s.first());
@@ -913,7 +1002,7 @@ public final class Reader {
                 default -> throw readerError("Unknown symbolic value: ##" + s);
             };
         }
-        throw readerError("Invalid symbolic value: ##" + sym);
+        throw readerError("Invalid token: ##" + sym);
     }
 
     private Object readNamespacedMap() {
@@ -921,8 +1010,12 @@ public final class Reader {
         if (peek() == ':') {
             if (ednMode) throw readerError("Auto-resolved namespace map not allowed in EDN");
             readChar();
+            int next = peek();
+            if (next == ':') {
+                throw readerError("Invalid token: :::");
+            }
             Object resolverObj = RT.READER_RESOLVER.get();
-            if (peek() == '{') {
+            if (next == '{' || isWhitespace(next)) {
                 if (resolverObj instanceof clojure.lang.LispReader.Resolver res) {
                     Symbol cns = (Symbol) res.currentNS();
                     nsStr = cns != null ? cns.name : RT.currentNS().name.name;
@@ -931,23 +1024,33 @@ public final class Reader {
                 }
             } else {
                 String aliasName = readRawToken((char) readChar());
+                if (aliasName.contains("/") || aliasName.contains(":")) {
+                    throw readerError("Invalid token: ::" + aliasName);
+                }
                 if (resolverObj instanceof clojure.lang.LispReader.Resolver res) {
                     Symbol resolved = (Symbol) res.resolveAlias(Symbol.intern(aliasName));
-                    if (resolved == null) throw readerError("Invalid alias: " + aliasName);
+                    if (resolved == null) throw readerError("Unknown auto-resolved namespace alias: " + aliasName);
                     nsStr = resolved.name;
                 } else {
                     Namespace aliased = RT.currentNS().lookupAlias(Symbol.intern(aliasName));
-                    if (aliased == null) throw readerError("Invalid alias: " + aliasName);
+                    if (aliased == null) throw readerError("Unknown auto-resolved namespace alias: " + aliasName);
                     nsStr = aliased.name.name;
                 }
             }
         } else {
+            int next = peek();
+            if (next == -1 || next == '{' || isWhitespace(next)) {
+                throw readerError("Namespaced map must specify a namespace");
+            }
             nsStr = readRawToken((char) readChar());
+            if (nsStr.contains("/") || nsStr.contains(":")) {
+                throw readerError("Namespaced map must specify a valid namespace: " + nsStr);
+            }
         }
         skipWhitespaceAndComments();
-        if (readChar() != '{') throw readerError("Expected '{' in namespaced map literal");
+        if (readChar() != '{') throw readerError("Namespaced map must specify a map");
         List<Object> items = readDelimited('}');
-        if ((items.size() & 1) != 0) throw readerError("Namespaced map must contain an even number of forms");
+        if ((items.size() & 1) != 0) throw readerError("Namespaced map literal must contain an even number of forms");
         Object[] out = new Object[items.size()];
         for (int i = 0; i < items.size(); i += 2) {
             Object k = items.get(i);
@@ -1272,7 +1375,11 @@ public final class Reader {
                     return Keyword.intern(aliasedNs.name.name, name);
                 }
             }
-            return Keyword.intern(s.substring(1));
+            String body = s.substring(1);
+            if (body.isEmpty() || (body.endsWith("/") && !body.equals("/"))) {
+                throw readerError("Invalid token: " + s);
+            }
+            return Keyword.intern(body);
         }
 
         if (fnEnvStack != null && !fnEnvStack.isEmpty() && s.startsWith("%")) {

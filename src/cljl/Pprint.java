@@ -1102,8 +1102,24 @@ public final class Pprint {
         CURRENT_PRINT_LEVEL.set(prevLvl + 1);
         int limit = getPrintLengthLimit();
         try {
+            String sharedNs = null;
+            if (RT.truthy(RT.PRINT_READABLY.deref()) && !(m instanceof clojure.lang.IRecord)
+                    && m.count() > 0 && RT.truthy(RT.PRINT_NAMESPACE_MAPS.deref())) {
+                boolean allSame = true;
+                for (ISeq s = m.seq(); s != null; s = s.next()) {
+                    Object k = ((Map.Entry<?, ?>) s.first()).getKey();
+                    String kns = null;
+                    if (k instanceof Keyword kw) kns = kw.getNamespace();
+                    else if (k instanceof Symbol sym) kns = sym.ns;
+                    if (kns == null) { allSame = false; break; }
+                    if (sharedNs == null) sharedNs = kns;
+                    else if (!sharedNs.equals(kns)) { allSame = false; break; }
+                }
+                if (!allSame) sharedNs = null;
+            }
+            String openPrefix = (sharedNs != null) ? ("#:" + sharedNs + "{") : "{";
             if (w instanceof PrettyWriter pw) {
-                pw.startBlock("{", null, "}");
+                pw.startBlock(openPrefix, null, "}");
                 try {
                     int i = 0;
                     for (ISeq s = m.seq(); s != null; s = s.next(), i++) {
@@ -1116,9 +1132,14 @@ public final class Pprint {
                             break;
                         }
                         Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                        Object key = e.getKey();
+                        if (sharedNs != null) {
+                            if (key instanceof Keyword kw) key = Keyword.intern(kw.getName());
+                            else if (key instanceof Symbol sym) key = Symbol.intern(sym.name);
+                        }
                         pw.startBlock(null, null, null);
                         try {
-                            writeOut(e.getKey());
+                            writeOut(key);
                             writeStr(pw, " ");
                             pw.newline(NewlineKind.LINEAR);
                             writeOut(e.getValue());
@@ -1130,13 +1151,18 @@ public final class Pprint {
                     pw.endBlock();
                 }
             } else {
-                writeStr(w, "{");
+                writeStr(w, openPrefix);
                 int i = 0;
                 for (ISeq s = m.seq(); s != null; s = s.next(), i++) {
                     if (i > 0) writeStr(w, ", ");
                     if (limit >= 0 && i >= limit) { writeStr(w, "..."); break; }
                     Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                    writeOut(e.getKey());
+                    Object key = e.getKey();
+                    if (sharedNs != null) {
+                        if (key instanceof Keyword kw) key = Keyword.intern(kw.getName());
+                        else if (key instanceof Symbol sym) key = Symbol.intern(sym.name);
+                    }
+                    writeOut(key);
                     writeStr(w, " ");
                     writeOut(e.getValue());
                 }

@@ -308,7 +308,7 @@ public final class StdLibExtra {
     }
 
     private static OffsetDateTime parseOffsetDateTime(String s) {
-        String norm = s.trim();
+        String norm = s.trim().replaceFirst("\\.(\\d{9})\\d+", ".$1");
         if (norm.length() == 4) norm = norm + "-01-01T00:00:00Z";
         else if (norm.length() == 7) norm = norm + "-01T00:00:00Z";
         else if (norm.length() == 10 && norm.indexOf('T') < 0) norm = norm + "T00:00:00Z";

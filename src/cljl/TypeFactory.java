@@ -1072,9 +1072,7 @@ public final class TypeFactory {
     }
 
     public static void checkProxySerializable(Object proxy) throws java.io.NotSerializableException {
-        if (!Boolean.getBoolean("clojure.serializable.fns")) {
-            throw new java.io.NotSerializableException(proxy.getClass().getName());
-        }
+        throw new java.io.NotSerializableException(proxy.getClass().getName());
     }
 
     public static clojure.lang.IPersistentMap proxyMappings(Object proxy) {

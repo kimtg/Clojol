@@ -84,6 +84,7 @@ public final class RT {
             )).setDynamic();
 
     private static String normalizeInst(String s) {
+        s = s.replaceFirst("\\.(\\d{9})\\d+", ".$1");
         if (s.indexOf('T') < 0 && s.length() == 10) return s + "T00:00:00Z";
         if (!s.endsWith("Z") && !s.matches(".*[+-]\\d\\d:?\\d\\d$")) return s + "Z";
         return s.replaceFirst("([+-]\\d\\d)(\\d\\d)$", "$1:$2");
@@ -1338,13 +1339,23 @@ public final class RT {
             return;
         }
         if (x instanceof UUID u) {
-            if (readably) sb.append("#uuid \"").append(u.toString()).append('"');
-            else sb.append(u.toString());
+            sb.append("#uuid \"").append(u.toString()).append('"');
+            return;
+        }
+        if (x instanceof java.sql.Timestamp ts) {
+            java.time.OffsetDateTime utc = ts.toInstant().atOffset(java.time.ZoneOffset.UTC);
+            sb.append(String.format(Locale.ROOT,
+                    "#inst \"%04d-%02d-%02dT%02d:%02d:%02d.%09d-00:00\"",
+                    utc.getYear(), utc.getMonthValue(), utc.getDayOfMonth(),
+                    utc.getHour(), utc.getMinute(), utc.getSecond(), ts.getNanos()));
             return;
         }
         if (x instanceof Date dt) {
-            if (readably) sb.append("#inst \"").append(dt.toInstant().toString()).append('"');
-            else sb.append(dt.toString());
+            java.time.OffsetDateTime utc = dt.toInstant().atOffset(java.time.ZoneOffset.UTC);
+            sb.append(String.format(Locale.ROOT,
+                    "#inst \"%04d-%02d-%02dT%02d:%02d:%02d.%03d-00:00\"",
+                    utc.getYear(), utc.getMonthValue(), utc.getDayOfMonth(),
+                    utc.getHour(), utc.getMinute(), utc.getSecond(), utc.getNano() / 1_000_000));
             return;
         }
         if (x instanceof Calendar cal) {

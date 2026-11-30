@@ -303,6 +303,7 @@ public final class Compiler {
         bindings.put(SOURCE_PATH, fname);
         bindings.put(LINE, 0);
         bindings.put(COLUMN, 0);
+        bindings.put(RT.CURRENT_NS, RT.CURRENT_NS.deref());
         bindings.put(RT.WARN_ON_REFLECTION, RT.WARN_ON_REFLECTION.deref());
         bindings.put(RT.UNCHECKED_MATH, RT.UNCHECKED_MATH.deref());
         bindings.put(RT.DATA_READERS, RT.DATA_READERS.deref());
@@ -440,11 +441,20 @@ public final class Compiler {
     private static Object preserveLine(Object orig, Object expanded) {
         if (expanded != orig && orig instanceof IMeta fm && fm.meta() != null && expanded instanceof IObj eo) {
             Object lineObj = fm.meta().valAt(LINE_KW);
-            if (lineObj != null) {
+            Object colObj = fm.meta().valAt(COLUMN_KW);
+            if (lineObj != null || colObj != null) {
                 PersistentHashMap em = eo.meta();
-                if (em == null || !em.containsKey(LINE_KW)) {
-                    return eo.withMeta((em != null ? em : PersistentHashMap.EMPTY).assoc(LINE_KW, lineObj));
+                PersistentHashMap nm = (em != null ? em : PersistentHashMap.EMPTY);
+                boolean changed = false;
+                if (lineObj != null && !nm.containsKey(LINE_KW)) {
+                    nm = nm.assoc(LINE_KW, lineObj);
+                    changed = true;
                 }
+                if (colObj != null && !nm.containsKey(COLUMN_KW)) {
+                    nm = nm.assoc(COLUMN_KW, colObj);
+                    changed = true;
+                }
+                if (changed) return eo.withMeta(nm);
             }
         }
         return expanded;
@@ -1447,7 +1457,11 @@ public final class Compiler {
             meta = meta.assoc(Keyword.intern("doc"), doc);
         }
         if (defLine != null && (symMeta == null || !symMeta.containsKey(LINE_KW))) {
-            meta = meta.assoc(LINE_KW, (long) defLine);
+            meta = meta.assoc(LINE_KW, defLine);
+        }
+        Integer defCol = CURRENT_COL.get();
+        if (defCol != null && (symMeta == null || !symMeta.containsKey(COLUMN_KW))) {
+            meta = meta.assoc(COLUMN_KW, defCol);
         }
         if (fileObj != null && (symMeta == null || !symMeta.containsKey(FILE_KW))) {
             meta = meta.assoc(FILE_KW, fileObj.toString());
@@ -2164,7 +2178,12 @@ public final class Compiler {
         }
         if (defLine != null && (symMeta == null || !symMeta.containsKey(LINE_KW))
                 && (attrMap == null || !attrMap.containsKey(LINE_KW))) {
-            meta = meta.assoc(LINE_KW, (long) defLine);
+            meta = meta.assoc(LINE_KW, defLine);
+        }
+        Integer defCol = CURRENT_COL.get();
+        if (defCol != null && (symMeta == null || !symMeta.containsKey(COLUMN_KW))
+                && (attrMap == null || !attrMap.containsKey(COLUMN_KW))) {
+            meta = meta.assoc(COLUMN_KW, defCol);
         }
         if (fileObj != null && (symMeta == null || !symMeta.containsKey(FILE_KW))
                 && (attrMap == null || !attrMap.containsKey(FILE_KW))) {
@@ -2816,6 +2835,40 @@ public final class Compiler {
         }
         if (targetNode instanceof FnNode) {
             return Fn.class;
+        }
+        if (targetNode instanceof LetNode ln) {
+            return resolveTargetHintClass(null, ln.body, scope);
+        }
+        if (targetNode instanceof DoNode dn && dn.nodes.length > 0) {
+            return resolveTargetHintClass(null, dn.nodes[dn.nodes.length - 1], scope);
+        }
+        if (targetNode instanceof IfNode in) {
+            boolean thenThrows = in.thenNode instanceof ThrowNode;
+            boolean elseThrows = in.elseNode instanceof ThrowNode;
+            if (thenThrows && !elseThrows) return resolveTargetHintClass(null, in.elseNode, scope);
+            if (!thenThrows && elseThrows) return resolveTargetHintClass(null, in.thenNode, scope);
+            Class<?> tc = resolveTargetHintClass(null, in.thenNode, scope);
+            Class<?> ec = resolveTargetHintClass(null, in.elseNode, scope);
+            if (tc != null && tc == ec) return tc;
+            return null;
+        }
+        if (targetNode instanceof CaseNode cn) {
+            Class<?> common = null;
+            Collection<Node> branches = cn.hashMode ? cn.bucketThens.values() : cn.table.values();
+            for (Node b : branches) {
+                if (b instanceof ThrowNode) continue;
+                Class<?> bc = resolveTargetHintClass(null, b, scope);
+                if (bc == null) return null;
+                if (common == null) common = bc;
+                else if (common != bc) return null;
+            }
+            if (cn.hasDefault && cn.defaultNode != null && !(cn.defaultNode instanceof ThrowNode)) {
+                Class<?> dc = resolveTargetHintClass(null, cn.defaultNode, scope);
+                if (dc == null) return null;
+                if (common == null) common = dc;
+                else if (common != dc) return null;
+            }
+            return common;
         }
         Class<?> callRet = inferCallReturnClass(targetForm, targetNode, scope);
         if (callRet != null) return callRet;
