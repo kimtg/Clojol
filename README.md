@@ -1,6 +1,6 @@
 # Clojol (`cljl`)
 
-A high-performance, fast-startup implementation of Clojure 1.12 in pure Java (Java 21+), with zero external dependencies, real `clojure.lang.*` JVM binary ABI compatibility, true AOT compilation (`compile` emitting `<ns>$<fn>.class` + `<ns>__init.class` & `gen-class`), full `clojure.core` public API parity, and **98.9%** pass rate across runnable official Clojure 1.12.0 conformance tests (40/45 namespaces at 100%).
+A high-performance, fast-startup implementation of Clojure 1.12 in pure Java (Java 21+), with zero external dependencies, real `clojure.lang.*` JVM binary ABI compatibility, true AOT compilation (`compile` emitting `<ns>$<fn>.class` + `<ns>__init.class` & `gen-class`), full `clojure.core` public API parity, and **100%** pass rate across the official Clojure 1.12.0 test suite (82/82 namespaces, 20,423/20,423 assertions + 27/27 generative `defspec`s).
 
 Clojol is an independent, clean-room implementation of the Clojure language and is not affiliated with or endorsed by Rich Hickey or Nubank.
 
@@ -197,7 +197,7 @@ Dependency resolution implements BFS nearest-then-newest Maven mediation, Maven 
 
 ## Building, Tests & Benchmarks
 
-The strict-JIT test suite runs **11,535 assertions** across `core_test.clj`, `cheatsheet_test.clj`, and `cli_test.clj` (0 failures, 0 errors), and Clojol passes **98.9%** (4,884 / 4,939 assertions; 40/45 namespaces at 100%) across 45 runnable namespaces from the official Clojure 1.12.0 test suite (`clojure.test-clojure.*`).
+The strict-JIT test suite runs **11,538 assertions** across `core_test.clj`, `cheatsheet_test.clj`, and `cli_test.clj` (0 failures, 0 errors), and Clojol passes **100%** of the official Clojure 1.12.0 test suite: **82/82 namespaces** (**778 tests**, **20,423 assertions**, 0 failures, 0 errors; run with `-Dclojure.serializable.fns=true` for `serialization` since Clojol enforces CLJ-2993 by default) plus **27/27** official generative `defspec` tests (`run_test_generative.clj`, 0 failures).
 
 ```bash
 # Windows

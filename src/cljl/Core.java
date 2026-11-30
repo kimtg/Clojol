@@ -4718,10 +4718,18 @@ public final class Core {
                 Object[] args = _args;
             if (args.length < 2) throw new IllegalArgumentException("map requires at least 2 args");
             Fn f = (Fn) args[0];
-            if (args.length == 2) return map1Seq(f, RT.seq(args[1]));
-            ISeq[] seqs = new ISeq[args.length - 1];
-            for (int i = 0; i < seqs.length; i++) seqs[i] = RT.seq(args[i + 1]);
-            return mapNSeq(f, seqs);
+            if (args.length == 2) {
+                Object c1 = args[1];
+                if (c1 == null) return PersistentList.EMPTY;
+                if (c1 instanceof ISeq || c1 instanceof Seqable) return map1Seq(f, RT.seq(c1));
+                return new LazySeq(Fn.of0("map", () -> map1Seq(f, RT.seq(c1))));
+            }
+            Object[] colls = Arrays.copyOfRange(args, 1, args.length);
+            return new LazySeq(Fn.of0("map", () -> {
+                ISeq[] seqs = new ISeq[colls.length];
+                for (int i = 0; i < colls.length; i++) seqs[i] = RT.seq(colls[i]);
+                return mapNSeq(f, seqs);
+            }));
         
             }
             case 18: {

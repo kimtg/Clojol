@@ -1374,7 +1374,35 @@ public final class RT {
                     year, month, day, hour, min, sec, ms, sign, absMin / 60, absMin % 60));
             return;
         }
+        if (x instanceof Var v) {
+            if (truthy(PRINT_DUP.get())) {
+                sb.append("#=(var ").append(v.ns.name.name).append('/').append(v.sym.name).append(')');
+            } else {
+                sb.append("#'").append(v.ns.name.name).append('/').append(v.sym.name);
+            }
+            return;
+        }
+        if (x instanceof Namespace ns) {
+            if (truthy(PRINT_DUP.get())) {
+                sb.append("#=(find-ns '").append(ns.name.name).append(')');
+            } else if (readably) {
+                sb.append("#object[clojure.lang.Namespace 0x")
+                        .append(Integer.toHexString(System.identityHashCode(ns)))
+                        .append(" \"").append(ns.name.name).append("\"]");
+            } else {
+                sb.append(ns.name.name);
+            }
+            return;
+        }
         if (x instanceof Class<?> c) {
+            if (truthy(PRINT_DUP.get())) {
+                if (c.isArray()) {
+                    sb.append("#=(java.lang.Class/forName \"").append(c.getName()).append("\")");
+                } else {
+                    sb.append("#=").append(c.getName());
+                }
+                return;
+            }
             if (c.isArray()) {
                 int dims = 0;
                 Class<?> comp = c;
