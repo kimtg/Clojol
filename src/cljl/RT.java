@@ -1,6 +1,7 @@
 package cljl;
 
 import cljl.lang.*;
+import clojure.lang.BigInt;
 import java.io.*;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
@@ -249,7 +250,7 @@ public final class RT {
 
     public static int hash(Object o) {
         if (o == null) return 0;
-        if (o instanceof IHashEq ih) return ih.hasheq();
+        if (o instanceof clojure.lang.IHashEq ih) return ih.hasheq();
         if (o instanceof String s) return Murmur3.hashInt(s.hashCode());
         if (o instanceof Long l) return Murmur3.hashLong(l.longValue());
         return hashSlow(o);
@@ -275,7 +276,7 @@ public final class RT {
             return bi.hashCode();
         }
         if (o instanceof BigDecimal bd) {
-            return bd.hashCode();
+            return bd.signum() == 0 ? 0 : bd.stripTrailingZeros().hashCode();
         }
         return o.hashCode();
     }
@@ -427,12 +428,15 @@ public final class RT {
         if (coll instanceof Iterator<?> iter) {
             return iteratorSeq(iter);
         }
+        if (coll instanceof long[] la) {
+            return la.length == 0 ? null : LongArraySeq.create(la);
+        }
         if (coll.getClass().isArray()) {
             int len = Array.getLength(coll);
             if (len == 0) return null;
             Object[] arr = new Object[len];
             for (int i = 0; i < len; i++) arr[i] = Array.get(coll, i);
-            return PersistentList.createFromArray(arr);
+            return ArraySeq.create(arr);
         }
         throw new IllegalArgumentException("Don't know how to create ISeq from: " + coll.getClass().getName());
     }
@@ -577,7 +581,7 @@ public final class RT {
             copy.add(x);
             return copy;
         }
-        throw new IllegalArgumentException("Don't know how to conj onto: " + coll.getClass().getName());
+        throw new ClassCastException(coll.getClass().getName() + " cannot be cast to clojure.lang.IPersistentCollection");
     }
 
     public static Associative assoc(Object coll, Object key, Object val) {
@@ -599,7 +603,7 @@ public final class RT {
         if (coll == null) return null;
         if (coll instanceof clojure.lang.IPersistentStack s) return s.pop();
         if (coll instanceof PersistentColl pc) return pc.pop();
-        throw new IllegalArgumentException("pop not supported on: " + coll.getClass().getName());
+        throw new ClassCastException(coll.getClass().getName() + " cannot be cast to clojure.lang.IPersistentStack");
     }
 
     public static Object deref(Object ref) {
@@ -751,15 +755,21 @@ public final class RT {
         }
         if (coll instanceof Map<?, ?> m) return m.containsKey(key);
         if (coll instanceof Set<?> s) return s.contains(key);
-        if (coll instanceof CharSequence cs && key instanceof Number n) {
-            int i = n.intValue();
-            return i >= 0 && i < cs.length();
+        if (coll instanceof CharSequence cs) {
+            if (key instanceof Number n) {
+                int i = n.intValue();
+                return i >= 0 && i < cs.length();
+            }
+            return false;
         }
-        if (coll.getClass().isArray() && key instanceof Number n) {
-            int i = n.intValue();
-            return i >= 0 && i < Array.getLength(coll);
+        if (coll.getClass().isArray()) {
+            if (key instanceof Number n) {
+                int i = n.intValue();
+                return i >= 0 && i < Array.getLength(coll);
+            }
+            return false;
         }
-        return false;
+        throw new IllegalArgumentException("contains? not supported on type: " + coll.getClass().getName());
     }
 
     public static Object find(Object coll, Object key) {

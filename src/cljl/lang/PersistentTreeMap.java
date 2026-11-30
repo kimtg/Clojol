@@ -21,8 +21,7 @@ public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
         @SuppressWarnings({"unchecked", "rawtypes"})
         @Override
         public int compare(Object k1, Object k2) {
-            if (k1 == k2) return 0;
-            if (k1 == null) return -1;
+            if (k1 == null) return k2 == null ? 0 : -1;
             if (k2 == null) return 1;
             if (k1 instanceof Number n1 && k2 instanceof Number n2) {
                 return Numbers.compare(n1, n2);
@@ -183,6 +182,7 @@ public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
 
     private Node insert(Node n, Object key, Object val, boolean[] added) {
         if (n == null) {
+            doCompare(key, key);
             added[0] = true;
             return new Node(key, val, null, null);
         }

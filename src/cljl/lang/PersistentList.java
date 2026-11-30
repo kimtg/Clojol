@@ -3,7 +3,7 @@ package cljl.lang;
 import cljl.RT;
 import java.util.*;
 
-public final class PersistentList extends clojure.lang.PersistentList implements IPersistentList {
+public final class PersistentList extends clojure.lang.PersistentList implements IPersistentList, IReduce {
     private static final long serialVersionUID = 1L;
     public final Object first;
     public final ISeq rest;
@@ -98,7 +98,28 @@ public final class PersistentList extends clojure.lang.PersistentList implements
         return EMPTY.withMeta(meta);
     }
 
-    public static final class EmptyList extends ASeq implements IPersistentList {
+    @Override
+    public Object reduce(cljl.Fn f) {
+        Object ret = first;
+        for (ISeq s = next(); s != null; s = s.next()) {
+            ret = f.invoke(ret, s.first());
+            if (ret instanceof Reduced r) return r.deref();
+        }
+        return ret;
+    }
+
+    @Override
+    public Object reduce(cljl.Fn f, Object init) {
+        Object ret = f.invoke(init, first);
+        if (ret instanceof Reduced r) return r.deref();
+        for (ISeq s = next(); s != null; s = s.next()) {
+            ret = f.invoke(ret, s.first());
+            if (ret instanceof Reduced r) return r.deref();
+        }
+        return ret;
+    }
+
+    public static final class EmptyList extends ASeq implements IPersistentList, IReduce {
         private static final long serialVersionUID = 1L;
 
         public EmptyList(PersistentHashMap meta) {
@@ -111,6 +132,8 @@ public final class PersistentList extends clojure.lang.PersistentList implements
         @Override public ISeq seq() { return null; }
         @Override public int count() { return 0; }
         @Override public boolean isEmpty() { return true; }
+        @Override public Object reduce(cljl.Fn f) { return f.invoke(); }
+        @Override public Object reduce(cljl.Fn f, Object init) { return init; }
 
         @Override
         public PersistentList cons(Object o) {

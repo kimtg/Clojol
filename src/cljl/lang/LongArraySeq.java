@@ -6,7 +6,7 @@ import cljl.Fn;
  * Primitive long[]-backed persistent sequence returned by FastSort for homogeneous Long sorts.
  * Avoids eager Long.valueOf re-boxing while providing O(1) count, chunked seq, and unboxed IReduceInit.
  */
-public final class LongArraySeq extends ASeq implements IChunkedSeq, Counted, IReduceInit {
+public final class LongArraySeq extends ASeq implements IChunkedSeq, Counted, IReduce {
     private static final int CHUNK_SIZE = 32;
 
     public final long[] array;
@@ -66,6 +66,19 @@ public final class LongArraySeq extends ASeq implements IChunkedSeq, Counted, IR
     public ISeq chunkedMore() {
         ISeq n = chunkedNext();
         return n == null ? PersistentList.EMPTY : n;
+    }
+
+    @Override
+    public Object reduce(Fn f) {
+        long[] arr = this.array;
+        int len = arr.length;
+        if (index >= len) return f.invoke();
+        Object acc = Long.valueOf(arr[index]);
+        for (int i = index + 1; i < len; i++) {
+            acc = f.invokePrim_OJ_O(acc, arr[i]);
+            if (acc instanceof Reduced r) return r.deref();
+        }
+        return acc;
     }
 
     @Override

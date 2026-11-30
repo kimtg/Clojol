@@ -54,7 +54,7 @@ public final class PureMemo {
 
     private static int bigIntBits(Object v) {
         if (v instanceof BigInteger bi) return bi.bitLength();
-        if (v instanceof cljl.lang.BigInt b && b.bipart != null) return b.bipart.bitLength();
+        if (v instanceof clojure.lang.BigInt b && b.bipart != null) return b.bipart.bitLength();
         return 0;
     }
 
@@ -333,7 +333,7 @@ public final class PureMemo {
         }
 
         public Object get(Object k) {
-            if (!(k instanceof Long || k instanceof cljl.lang.BigInt || k instanceof BigInteger)) return MISS_OBJ;
+            if (!(k instanceof Long || k instanceof clojure.lang.BigInt || k instanceof BigInteger)) return MISS_OBJ;
             int idx = mix1(k.hashCode()) & HASH_MASK;
             EntryObj1 e = (EntryObj1) ENTRY_ARR_VH.getAcquire(table, idx);
             if (e != null && e.k.getClass() == k.getClass() && e.k.equals(k)) {
@@ -343,7 +343,7 @@ public final class PureMemo {
         }
 
         public Object put(Object k, Object v) {
-            if (k instanceof Long || k instanceof cljl.lang.BigInt || k instanceof BigInteger) {
+            if (k instanceof Long || k instanceof clojure.lang.BigInt || k instanceof BigInteger) {
                 Object wrapped = wrapObjValue(v);
                 if (wrapped != MISS_OBJ) {
                     int idx = mix1(k.hashCode()) & HASH_MASK;

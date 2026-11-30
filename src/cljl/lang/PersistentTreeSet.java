@@ -143,7 +143,12 @@ public final class PersistentTreeSet extends clojure.lang.PersistentTreeSet
             }
         };
     }
-    @Override public Object[] toArray() { return RT.toArray(this); }
+    @Override public Object[] toArray() {
+        Object[] arr = new Object[count()];
+        int i = 0;
+        for (ISeq s = seq(); s != null; s = s.next()) arr[i++] = s.first();
+        return arr;
+    }
     @Override public <T> T[] toArray(T[] a) { return new ArrayList<>(this).toArray(a); }
     @Override public boolean add(Object e) { throw new UnsupportedOperationException(); }
     @Override public boolean remove(Object o) { throw new UnsupportedOperationException(); }

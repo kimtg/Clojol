@@ -1,6 +1,6 @@
 package cljl;
 
-import cljl.lang.BigInt;
+import clojure.lang.BigInt;
 import cljl.lang.Ratio;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -751,6 +751,12 @@ public final class Numbers {
         if ((nx instanceof Double || nx instanceof Float) && (ny instanceof Double || ny instanceof Float)) {
             return nx.doubleValue() == ny.doubleValue();
         }
+        if ((nx instanceof Double || nx instanceof Float) && ny instanceof Ratio ry) {
+            return nx.doubleValue() == ry.doubleValue();
+        }
+        if (nx instanceof Ratio rx && (ny instanceof Double || ny instanceof Float)) {
+            return rx.doubleValue() == ny.doubleValue();
+        }
         return compare(nx, ny) == 0;
     }
 
@@ -780,12 +786,21 @@ public final class Numbers {
             return x.doubleValue() == y.doubleValue();
         }
         if (x instanceof BigDecimal bdx && y instanceof BigDecimal bdy) {
-            return bdx.equals(bdy);
+            return bdx.compareTo(bdy) == 0;
         }
         if (x instanceof Ratio rx && y instanceof Ratio ry) {
             return rx.equals(ry);
         }
         return false;
+    }
+
+    public static float floatCast(Object x) {
+        if (x instanceof Float f) return f.floatValue();
+        double d = ((Number) x).doubleValue();
+        if (!Double.isNaN(d) && !Double.isInfinite(d) && (d < -Float.MAX_VALUE || d > Float.MAX_VALUE)) {
+            throw new IllegalArgumentException("Value out of range for float: " + x);
+        }
+        return (float) d;
     }
 
     private static int compareRatioAndBigDecimal(Ratio r, BigDecimal bd) {
@@ -881,17 +896,25 @@ public final class Numbers {
     public static int uncheckedDivideInt(Object x, Object y) { return uncheckedInt(x) / uncheckedInt(y); }
     public static int uncheckedRemainderInt(Object x, Object y) { return uncheckedInt(x) % uncheckedInt(y); }
 
+    public static long bitLong(Object x) {
+        if (x instanceof Long l) return l.longValue();
+        if (x instanceof Integer i) return i.longValue();
+        if (x instanceof Short s) return s.longValue();
+        if (x instanceof Byte b) return b.longValue();
+        throw new IllegalArgumentException("bit operation not supported for: " + (x == null ? "null" : x.getClass()));
+    }
+
     // Bitwise operations
-    public static long bitAnd(Object x, Object y) { return toLong(x) & toLong(y); }
-    public static long bitOr(Object x, Object y) { return toLong(x) | toLong(y); }
-    public static long bitXor(Object x, Object y) { return toLong(x) ^ toLong(y); }
-    public static long bitNot(Object x) { return ~toLong(x); }
-    public static long bitAndNot(Object x, Object y) { return toLong(x) & ~toLong(y); }
-    public static long bitShiftLeft(Object x, Object n) { return toLong(x) << toLong(n); }
-    public static long bitShiftRight(Object x, Object n) { return toLong(x) >> toLong(n); }
-    public static long unsignedBitShiftRight(Object x, Object n) { return toLong(x) >>> toLong(n); }
-    public static boolean bitTest(Object x, Object n) { return (toLong(x) & (1L << toLong(n))) != 0; }
-    public static long bitSet(Object x, Object n) { return toLong(x) | (1L << toLong(n)); }
-    public static long bitClear(Object x, Object n) { return toLong(x) & ~(1L << toLong(n)); }
-    public static long bitFlip(Object x, Object n) { return toLong(x) ^ (1L << toLong(n)); }
+    public static long bitAnd(Object x, Object y) { return bitLong(x) & bitLong(y); }
+    public static long bitOr(Object x, Object y) { return bitLong(x) | bitLong(y); }
+    public static long bitXor(Object x, Object y) { return bitLong(x) ^ bitLong(y); }
+    public static long bitNot(Object x) { return ~bitLong(x); }
+    public static long bitAndNot(Object x, Object y) { return bitLong(x) & ~bitLong(y); }
+    public static long bitShiftLeft(Object x, Object n) { return bitLong(x) << bitLong(n); }
+    public static long bitShiftRight(Object x, Object n) { return bitLong(x) >> bitLong(n); }
+    public static long unsignedBitShiftRight(Object x, Object n) { return bitLong(x) >>> bitLong(n); }
+    public static boolean bitTest(Object x, Object n) { return (bitLong(x) & (1L << bitLong(n))) != 0; }
+    public static long bitSet(Object x, Object n) { return bitLong(x) | (1L << bitLong(n)); }
+    public static long bitClear(Object x, Object n) { return bitLong(x) & ~(1L << bitLong(n)); }
+    public static long bitFlip(Object x, Object n) { return bitLong(x) ^ (1L << bitLong(n)); }
 }

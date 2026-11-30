@@ -145,6 +145,12 @@ final class CompilerIntrinsics {
 
     private static final class CompareAndPredOps {
         static Node tryCreate(String name, Node[] args, int arity) {
+            if (Compiler.isWarnOnBoxed()) {
+                switch (name) {
+                    case "<", "<=", ">", ">=", "==" -> checkWarnBoxed(name, args);
+                    default -> {}
+                }
+            }
             return switch (name) {
                 case "<" -> arity == 2 ? new Lt2Node(args[0], args[1]) : null;
                 case "<=" -> arity == 2 ? new Lte2Node(args[0], args[1]) : null;

@@ -2299,8 +2299,9 @@
              (is (= "<W4:7>" (with-out-str (clojure.pprint/write-out (->W4PpRec 7))))))))
 
   (testing "Wave 5 compatibility: BigDecimal =, #_ strip in namespaced maps, syntax-quote Class./Class/m, prefix-list require, Var meta, Namespace str, clojure.string CharSequence, conj nil on maps, IFn deftype Var call, ITransient interfaces"
-    ;; BigDecimal scale-sensitive = vs ==
-    (is (false? (= 1.0M 1.00M)))
+    ;; BigDecimal numeric equivalence (=) vs Java .equals
+    (is (true? (= 1.0M 1.00M)))
+    (is (false? (.equals 1.0M 1.00M)))
     (is (true? (== 1.0M 1.00M)))
     (is (true? (= 1.0M 1.0M)))
     ;; :_/ and _/ stripping in namespaced maps

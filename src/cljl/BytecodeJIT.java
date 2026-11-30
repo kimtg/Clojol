@@ -3,6 +3,7 @@ package cljl;
 import cljl.Compiler.*;
 import cljl.TypeAnalyzer.*;
 import cljl.lang.*;
+import clojure.lang.BigInt;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -1025,7 +1026,7 @@ public final class BytecodeJIT {
         if (n instanceof ConstNode cn) {
             Object v = cn.val;
             return v == null || v instanceof Long || v instanceof Double || v instanceof Boolean
-                    || v instanceof String || v instanceof cljl.lang.BigInt || v instanceof java.math.BigInteger;
+                    || v instanceof String || v instanceof clojure.lang.BigInt || v instanceof java.math.BigInteger;
         }
         if (n instanceof LocalNode ln) return ln.slot != selfSlot;
         if (n instanceof IfNode iff) {
@@ -4098,8 +4099,10 @@ public final class BytecodeJIT {
                 return false;
             }
             if (node instanceof BitOp2Node b) {
-                if (emitLong(b.a)) return true;
-                if (emitLong(b.b)) return true;
+                if (typeOf(b.a) == ValType.LONG) { if (emitLong(b.a)) return true; }
+                else { if (emitBoxed(b.a)) return true; invokestatic("cljl/Numbers", "bitLong", "(Ljava/lang/Object;)J", 1, 2); }
+                if (typeOf(b.b) == ValType.LONG) { if (emitLong(b.b)) return true; }
+                else { if (emitBoxed(b.b)) return true; invokestatic("cljl/Numbers", "bitLong", "(Ljava/lang/Object;)J", 1, 2); }
                 switch (b.op) {
                     case AND -> land();
                     case OR -> lor();
@@ -4112,7 +4115,8 @@ public final class BytecodeJIT {
                 return false;
             }
             if (node instanceof BitNotNode b) {
-                if (emitLong(b.a)) return true;
+                if (typeOf(b.a) == ValType.LONG) { if (emitLong(b.a)) return true; }
+                else { if (emitBoxed(b.a)) return true; invokestatic("cljl/Numbers", "bitLong", "(Ljava/lang/Object;)J", 1, 2); }
                 ldcLong(-1L);
                 lxor();
                 return false;

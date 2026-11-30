@@ -137,7 +137,7 @@ public final class Numbers {
     public static long unsignedShiftRight(long x, long n) { return x >>> n; }
     public static long unsignedShiftRight(Object x, Object n) { return cljl.Numbers.toLong(x) >>> cljl.Numbers.toLong(n); }
 
-    public static cljl.lang.BigInt toBigInt(Object x) { return cljl.Numbers.toBigInt(x); }
+    public static clojure.lang.BigInt toBigInt(Object x) { return cljl.Numbers.toBigInt(x); }
     public static BigInteger toBigInteger(Object x) { return cljl.Numbers.toBigInteger(x); }
     public static BigDecimal toBigDecimal(Object x) { return cljl.Numbers.toBigDecimal(x); }
     public static long longCast(Object x) { return cljl.Numbers.longCast(x); }

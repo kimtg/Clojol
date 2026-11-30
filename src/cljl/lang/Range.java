@@ -2,6 +2,7 @@ package cljl.lang;
 
 import cljl.Fn;
 import cljl.Numbers;
+import clojure.lang.BigInt;
 
 /**
  * General numeric Range supporting Double, Ratio, BigInt, BigDecimal, and Long steps

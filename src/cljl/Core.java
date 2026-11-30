@@ -2652,12 +2652,98 @@ public final class Core {
     private static void initArraysAndExceptions(Namespace ns) {
         def(ns, "to-array", new CoreFn1(148, "to-array"));
         def(ns, "object-array", new CoreFn1(149, "object-array"));
-        def(ns, "int-array", new CoreFn1(150, "int-array"));
-        def(ns, "long-array", new CoreFn1(151, "long-array"));
-        def(ns, "double-array", new CoreFn1(152, "double-array"));
-        def(ns, "byte-array", new CoreFn1(153, "byte-array"));
-        def(ns, "char-array", new CoreFn1(154, "char-array"));
-        def(ns, "boolean-array", new CoreFn1(155, "boolean-array"));
+        def(ns, "int-array", Fn.of12("int-array",
+                x -> {
+                    if (x instanceof Number n) return new int[n.intValue()];
+                    Object[] arr = RT.toArray(x);
+                    int[] out = new int[arr.length];
+                    for (int i = 0; i < arr.length; i++) out[i] = ((Number) arr[i]).intValue();
+                    return out;
+                },
+                (sz, init) -> {
+                    int n = ((Number) sz).intValue();
+                    int[] out = new int[n];
+                    if (init instanceof Number nv) { Arrays.fill(out, nv.intValue()); }
+                    else { int i = 0; for (ISeq s = RT.seq(init); s != null && i < n; s = s.next()) out[i++] = ((Number) s.first()).intValue(); }
+                    return out;
+                }));
+        def(ns, "long-array", Fn.of12("long-array",
+                x -> {
+                    if (x instanceof Number n) return new long[n.intValue()];
+                    Object[] arr = RT.toArray(x);
+                    long[] out = new long[arr.length];
+                    for (int i = 0; i < arr.length; i++) out[i] = ((Number) arr[i]).longValue();
+                    return out;
+                },
+                (sz, init) -> {
+                    int n = ((Number) sz).intValue();
+                    long[] out = new long[n];
+                    if (init instanceof Number nv) { Arrays.fill(out, nv.longValue()); }
+                    else { int i = 0; for (ISeq s = RT.seq(init); s != null && i < n; s = s.next()) out[i++] = ((Number) s.first()).longValue(); }
+                    return out;
+                }));
+        def(ns, "double-array", Fn.of12("double-array",
+                x -> {
+                    if (x instanceof Number n) return new double[n.intValue()];
+                    Object[] arr = RT.toArray(x);
+                    double[] out = new double[arr.length];
+                    for (int i = 0; i < arr.length; i++) out[i] = ((Number) arr[i]).doubleValue();
+                    return out;
+                },
+                (sz, init) -> {
+                    int n = ((Number) sz).intValue();
+                    double[] out = new double[n];
+                    if (init instanceof Number nv) { Arrays.fill(out, nv.doubleValue()); }
+                    else { int i = 0; for (ISeq s = RT.seq(init); s != null && i < n; s = s.next()) out[i++] = ((Number) s.first()).doubleValue(); }
+                    return out;
+                }));
+        def(ns, "byte-array", Fn.of12("byte-array",
+                x -> {
+                    if (x instanceof Number n) return new byte[n.intValue()];
+                    Object[] arr = RT.toArray(x);
+                    byte[] out = new byte[arr.length];
+                    for (int i = 0; i < arr.length; i++) out[i] = ((Number) arr[i]).byteValue();
+                    return out;
+                },
+                (sz, init) -> {
+                    int n = ((Number) sz).intValue();
+                    byte[] out = new byte[n];
+                    if (init instanceof Number nv) { Arrays.fill(out, nv.byteValue()); }
+                    else { int i = 0; for (ISeq s = RT.seq(init); s != null && i < n; s = s.next()) out[i++] = ((Number) s.first()).byteValue(); }
+                    return out;
+                }));
+        def(ns, "char-array", Fn.of12("char-array",
+                x -> {
+                    if (x instanceof Number n) return new char[n.intValue()];
+                    if (x instanceof String s) return s.toCharArray();
+                    Object[] arr = RT.toArray(x);
+                    char[] out = new char[arr.length];
+                    for (int i = 0; i < arr.length; i++) out[i] = (Character) arr[i];
+                    return out;
+                },
+                (sz, init) -> {
+                    int n = ((Number) sz).intValue();
+                    char[] out = new char[n];
+                    if (init instanceof Character ch) { Arrays.fill(out, ch.charValue()); }
+                    else if (init instanceof Number nv) { Arrays.fill(out, (char) nv.intValue()); }
+                    else { int i = 0; for (ISeq s = RT.seq(init); s != null && i < n; s = s.next()) out[i++] = (Character) s.first(); }
+                    return out;
+                }));
+        def(ns, "boolean-array", Fn.of12("boolean-array",
+                x -> {
+                    if (x instanceof Number n) return new boolean[n.intValue()];
+                    Object[] arr = RT.toArray(x);
+                    boolean[] out = new boolean[arr.length];
+                    for (int i = 0; i < arr.length; i++) out[i] = RT.truthy(arr[i]);
+                    return out;
+                },
+                (sz, init) -> {
+                    int n = ((Number) sz).intValue();
+                    boolean[] out = new boolean[n];
+                    if (init instanceof Boolean b) { Arrays.fill(out, b.booleanValue()); }
+                    else { int i = 0; for (ISeq s = RT.seq(init); s != null && i < n; s = s.next()) out[i++] = RT.truthy(s.first()); }
+                    return out;
+                }));
         def(ns, "alength", new CoreFn1(156, "alength"));
         def(ns, "aget", new CoreFnV(68, "aget"));
         def(ns, "aset", new CoreFnV(69, "aset"));
@@ -3382,7 +3468,7 @@ public final class Core {
             case 53: { Object x = _a; return Integer.valueOf(Numbers.intCast(x)); }
             case 54: return Numbers.longCast(_a);
             case 55: return Numbers.toDouble(_a);
-            case 56: { Object x = _a; return Float.valueOf(((Number) x).floatValue()); }
+            case 56: return Float.valueOf(Numbers.floatCast(_a));
             case 57: return Numbers.toBigInt(_a);
             case 58: return Numbers.toBigDecimal(_a);
             case 59: return Numbers.charCast(_a);
@@ -3501,11 +3587,9 @@ public final class Core {
             case 92: {
                 Object coll = _a;
             if (coll == null) return null;
-            if (coll instanceof PersistentVector pv) return pv.peek();
-            if (coll instanceof PersistentList pl) return pl.peek();
-            if (coll instanceof PersistentList.EmptyList) return null;
+            if (coll instanceof clojure.lang.IPersistentStack st) return st.peek();
             if (coll instanceof PersistentColl pc) return pc.peek();
-            return RT.first(coll);
+            throw new ClassCastException(coll.getClass().getName() + " cannot be cast to clojure.lang.IPersistentStack");
         
             }
             case 93: return RT.pop(_a);
@@ -4664,6 +4748,7 @@ public final class Core {
             case 34: {
                 Object[] args = _args;
             Object s = args[0];
+            if (s == null) return null;
             if (s instanceof PersistentTreeSet pts) {
                 for (int i = 1; i < args.length; i++) pts = pts.disjoin(args[i]);
                 return pts;

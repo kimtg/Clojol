@@ -1052,8 +1052,8 @@ public final class StdLibMore {
                 else if (Keyword.intern("dispatch").equals(k)) disp = v;
             }
             String out;
-            if ((obj instanceof Long || obj instanceof Integer || obj instanceof cljl.lang.BigInt) && base != 10 && base >= 2 && base <= 36) {
-                String numStr = obj instanceof cljl.lang.BigInt bi
+            if ((obj instanceof Long || obj instanceof Integer || obj instanceof clojure.lang.BigInt) && base != 10 && base >= 2 && base <= 36) {
+                String numStr = obj instanceof clojure.lang.BigInt bi
                         ? bi.toBigInteger().toString(base)
                         : Long.toString(((Number) obj).longValue(), base);
                 if (radix) {

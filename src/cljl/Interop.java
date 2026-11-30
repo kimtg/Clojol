@@ -5,6 +5,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import cljl.lang.IPersistentMap;
 import cljl.lang.PersistentHashMap;
+import clojure.lang.BigInt;
 
 /**
  * High-speed cached Java reflection and interop for Clojol.
@@ -173,6 +174,13 @@ public final class Interop {
 
     public static boolean isFunctionalInterface(Class<?> c) {
         return c != null && c.isInterface() && SAM_CACHE.get(c) != NO_SAM_SENTINEL;
+    }
+
+    public static Object adaptIfFunctionalInterface(Class<?> iface, Object val) {
+        if (val instanceof Fn fn && iface != null && !iface.isInstance(val) && isFunctionalInterface(iface)) {
+            return adaptFnToSam(iface, fn);
+        }
+        return val;
     }
 
     public static Object adaptFnToSam(Class<?> iface, Fn fn) {
@@ -569,6 +577,17 @@ public final class Interop {
             }
             if ("fromLong".equals(methodName) && args != null && args.length == 1) {
                 return java.math.BigInteger.valueOf(Numbers.toLong(args[0]));
+            }
+        }
+        if (clazz == Class.class && "forName".equals(methodName) && args != null && args.length == 1 && args[0] instanceof String cname) {
+            try {
+                return Class.forName(cname);
+            } catch (ClassNotFoundException e) {
+                try {
+                    return Class.forName(cname, true, RT.baseLoader());
+                } catch (ClassNotFoundException e2) {
+                    throw RT.sneakyThrow(e2);
+                }
             }
         }
         if (isConcurrencyClass(clazz)) Atom.markMultiThreaded();

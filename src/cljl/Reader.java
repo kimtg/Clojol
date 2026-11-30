@@ -1,6 +1,7 @@
 package cljl;
 
 import cljl.lang.*;
+import clojure.lang.BigInt;
 import java.io.IOException;
 import java.io.PushbackReader;
 import java.math.BigDecimal;

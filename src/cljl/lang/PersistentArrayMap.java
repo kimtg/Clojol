@@ -278,8 +278,7 @@ public final class PersistentArrayMap extends clojure.lang.PersistentArrayMap
         if (!hasHash) {
             int h = 0;
             for (int i = 0; i < array.length; i += 2) {
-                h += (array[i] == null ? 0 : array[i].hashCode())
-                        ^ (array[i + 1] == null ? 0 : array[i + 1].hashCode());
+                h += (RT.hash(array[i]) ^ RT.hash(array[i + 1]));
             }
             this.hash = h;
             this.hasHash = true;

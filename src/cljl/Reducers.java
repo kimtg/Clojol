@@ -168,6 +168,9 @@ public final class Reducers {
             }
             return foldObjectArray(as.array, as.i, as.array.length, thresh, cf, rf);
         }
+        if (coll instanceof cljl.lang.IKVReduce kv) {
+            return kv.kvreduce(rf, cf.invoke());
+        }
         return Core.reduce3(rf, cf.invoke(), coll);
     }
 

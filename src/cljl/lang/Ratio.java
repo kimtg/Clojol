@@ -1,5 +1,6 @@
 package cljl.lang;
 
+import clojure.lang.BigInt;
 import java.io.IOException;
 import java.io.InvalidObjectException;
 import java.io.ObjectInputStream;

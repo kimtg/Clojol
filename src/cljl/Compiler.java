@@ -1154,6 +1154,9 @@ public final class Compiler {
                         Class<?>[] paramTags = extractParamTags(sym, cur);
                         Node[] argNodes = compileArgs(args, scope);
                         if ("new".equals(sym.name)) {
+                            if (paramTags != null && !paramTagsArityMatches(paramTags, argNodes.length)) {
+                                throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/new, expected " + paramTags.length + ", received " + argNodes.length + locSuffix());
+                            }
                             if (paramTags == null) checkCtorReflection(cls, args, argNodes, scope);
                             return new NewNode(cls, argNodes, paramTags);
                         }
@@ -1165,7 +1168,13 @@ public final class Compiler {
                             Node[] restArgs = argNodes.length == 1
                                     ? EMPTY_NODES
                                     : Arrays.copyOfRange(argNodes, 1, argNodes.length);
+                            if (paramTags != null && !paramTagsArityMatches(paramTags, restArgs.length)) {
+                                throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/" + sym.name + ", expected " + paramTags.length + ", received " + restArgs.length + locSuffix());
+                            }
                             return new InstanceMethodNode(targetNode, sym.name.substring(1), restArgs, cls, paramTags);
+                        }
+                        if (paramTags != null && !paramTagsArityMatches(paramTags, argNodes.length)) {
+                            throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/" + sym.name + ", expected " + paramTags.length + ", received " + argNodes.length + locSuffix());
                         }
                         if (paramTags == null) checkStaticMethodReflection(cls, sym.name, args, argNodes, scope);
                         return createStaticMethodNode(cls, sym.name, argNodes, paramTags);
@@ -1209,13 +1218,34 @@ public final class Compiler {
         return createCallNode(fnNode, argNodes);
     }
 
+    private static boolean paramTagsArityMatches(Class<?>[] paramTags, int actual) {
+        if (actual == paramTags.length) return true;
+        if (paramTags.length > 0) {
+            Class<?> last = paramTags[paramTags.length - 1];
+            if (last != null && last.isArray() && actual >= paramTags.length - 1) return true;
+        }
+        return false;
+    }
+
     private static Node[] compileArgs(ISeq args, Scope scope) {
         int n = RT.count(args);
         if (n == 0) return EMPTY_NODES;
         Node[] nodes = new Node[n];
         int i = 0;
         for (ISeq s = args; s != null; s = s.next()) {
-            nodes[i++] = compile(s.first(), scope, false);
+            Object af = s.first();
+            Node compiled = compile(af, scope, false);
+            if (af instanceof ISeq && af instanceof IMeta im && im.meta() != null) {
+                Object tag = im.meta().valAt(TAG_KW);
+                if (tag instanceof Symbol ts && ts.ns == null) {
+                    if ("long".equals(ts.name) && !(compiled instanceof LongCastNode)) {
+                        compiled = new LongCastNode(compiled, false);
+                    } else if ("double".equals(ts.name) && !(compiled instanceof DoubleCastNode)) {
+                        compiled = new DoubleCastNode(compiled);
+                    }
+                }
+            }
+            nodes[i++] = compiled;
         }
         return nodes;
     }
@@ -1396,6 +1426,17 @@ public final class Compiler {
             for (int i = 0; i < pairCount; i++) {
                 Symbol sym = (Symbol) bindings.nth(2 * i);
                 Node init = compile(bindings.nth(2 * i + 1), scope, false);
+                if (sym.meta() != null) {
+                    Object tag = sym.meta().valAt(TAG_KW);
+                    Class<?> tagCls = null;
+                    if (tag instanceof Symbol ts) tagCls = Interop.resolveClass(RT.currentNS(), ts.toString());
+                    else if (tag instanceof String s) tagCls = Interop.resolveClass(RT.currentNS(), s);
+                    else if (tag instanceof Class<?> c) tagCls = c;
+                    if (tagCls != null && Interop.isFunctionalInterface(tagCls)) {
+                        init = new StaticMethodNode(Interop.class, "adaptIfFunctionalInterface",
+                                new Node[]{new ConstNode(tagCls), init}, null);
+                    }
+                }
                 int slot = scope.allocateSlot(sym);
                 if (isStaticDoubleNode(init)) {
                     scope.staticDoubleSlots.add(slot);
@@ -4705,8 +4746,8 @@ public final class Compiler {
         }
         @Override public long evalLong(Object[] frame) {
             if (Core.coreRedefined) return Numbers.longCast(Core.callCoreVar(coreName(), a.eval(frame), b.eval(frame)));
-            long la = a.evalLong(frame);
-            long lb = b.evalLong(frame);
+            long la = Numbers.bitLong(a.eval(frame));
+            long lb = Numbers.bitLong(b.eval(frame));
             return switch (op) {
                 case AND -> la & lb;
                 case OR -> la | lb;
@@ -4728,7 +4769,7 @@ public final class Compiler {
         }
         @Override public long evalLong(Object[] frame) {
             if (Core.coreRedefined) return Numbers.longCast(Core.callCoreVar("bit-not", a.eval(frame)));
-            return ~a.evalLong(frame);
+            return ~Numbers.bitLong(a.eval(frame));
         }
     }
 
