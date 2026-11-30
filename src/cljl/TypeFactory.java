@@ -88,7 +88,7 @@ public final class TypeFactory {
             if (args != null && args.length > 0) System.arraycopy(args, 0, callArgs, 1, args.length);
             return impl.applyTo(callArgs);
         }
-        throw new UnsupportedOperationException("No implementation of " + methodKey + " in reify");
+        throw new AbstractMethodError("No implementation of " + methodKey + " in reify");
     }
 
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Fn>> CLASS_METHODS =
@@ -104,7 +104,14 @@ public final class TypeFactory {
         return LOADER.findAlreadyLoaded(binaryName);
     }
 
+    private static final ConcurrentHashMap<String, byte[]> CLASS_BYTES = new ConcurrentHashMap<>();
+
+    public static byte[] getDefinedClassBytes(String binaryName) {
+        return binaryName != null ? CLASS_BYTES.get(binaryName) : null;
+    }
+
     public static synchronized Class<?> defineRawClass(String binaryName, byte[] bytes) {
+        CLASS_BYTES.put(binaryName, bytes);
         Class<?> existing = LOADER.findAlreadyLoaded(binaryName);
         if (existing != null) return existing;
         Class<?> defined = LOADER.define(binaryName, bytes);
@@ -113,6 +120,7 @@ public final class TypeFactory {
     }
 
     private static synchronized Class<?> defineReloadableClass(String binaryName, byte[] bytes) {
+        CLASS_BYTES.put(binaryName, bytes);
         Class<?> cls;
         if (LOADER.findAlreadyLoaded(binaryName) == null) {
             cls = LOADER.define(binaryName, bytes);
@@ -140,6 +148,7 @@ public final class TypeFactory {
         }
 
         Class<?> define(String binaryName, byte[] bytes) {
+            CLASS_BYTES.put(binaryName, bytes);
             return defineClass(binaryName, bytes, 0, bytes.length);
         }
 
@@ -214,18 +223,30 @@ public final class TypeFactory {
         throw new UnsupportedOperationException("Unimplemented method " + methodKey + " on " + className);
     }
 
-    public static Fn lookupProxyFn(ProxyObject proxy, String name) {
+    public static Fn lookupProxyFn(clojure.lang.IProxy proxy, String name) {
         IdentityHashMap<Object, Set<String>> sup = SUPER_SUPPRESSED.get();
         if (sup != null) {
             Set<String> names = sup.get(proxy);
             if (names != null && names.contains(name)) return null;
         }
-        PersistentHashMap m = proxy.__getMappings();
+        clojure.lang.IPersistentMap m = proxy.__getClojureFnMappings();
         if (m == null) return null;
         Object fn = m.valAt(name);
         if (fn instanceof Fn f) return f;
         Object kwFn = m.valAt(Keyword.intern(name));
         return kwFn instanceof Fn f ? f : null;
+    }
+
+    public static clojure.lang.IPersistentMap mergeProxyMappings(
+            clojure.lang.IPersistentMap cur, clojure.lang.IPersistentMap m) {
+        PersistentHashMap next = cur != null ? PersistentHashMap.fromMap(cur) : PersistentHashMap.EMPTY;
+        if (m != null) {
+            for (clojure.lang.ISeq s = m.seq(); s != null; s = s.next()) {
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                next = next.assoc(e.getKey(), e.getValue());
+            }
+        }
+        return next;
     }
 
     public static Object invokeProxyFn(Fn fn, Object proxy, Object[] args) {
@@ -402,13 +423,23 @@ public final class TypeFactory {
         }
     }
 
+    private static String currentSourceFileName() {
+        Object f = RT.FILE.deref();
+        if (f == null) return null;
+        String s = f.toString();
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        return slash >= 0 ? s.substring(slash + 1) : s;
+    }
+
     public static synchronized Class<?> defineInterface(String binaryName, List<MethodSig> methods) {
         String internalName = binaryName.replace('.', '/');
         ClassWriter cw = new ClassWriter(internalName, "java/lang/Object", new String[0], 0x0601); // PUBLIC | INTERFACE | ABSTRACT
+        cw.setSourceFile(currentSourceFileName());
         for (MethodSig m : methods) {
             cw.addAbstractMethod(m.name(), methodDesc(m.returnType(), m.paramTypes()));
         }
         byte[] bytes = cw.toByteArray();
+        CLASS_BYTES.put(binaryName, bytes);
         GenClass.writeClassFileIfCompiling(binaryName, bytes);
         return defineReloadableClass(binaryName, bytes);
     }
@@ -686,26 +717,74 @@ public final class TypeFactory {
         return cls;
     }
 
+    private static String typedMethodKey(String mname, Class<?>[] ptypes) {
+        StringBuilder sb = new StringBuilder(mname).append('#');
+        for (int i = 0; i < ptypes.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ptypes[i].getName());
+        }
+        return sb.toString();
+    }
+
+    private static Map<String, Integer> countInterfaceArities(Iterable<Class<?>> interfaces) {
+        Map<String, Set<String>> sigsByNameArity = new HashMap<>();
+        for (Class<?> iface : interfaces) {
+            if (iface == null || Protocol.findByInterface(iface) != null) continue;
+            for (Method m : iface.getMethods()) {
+                if (Modifier.isStatic(m.getModifiers())) continue;
+                String key = m.getName() + "/" + m.getParameterCount();
+                sigsByNameArity.computeIfAbsent(key, k -> new HashSet<>())
+                        .add(methodDesc(Object.class, m.getParameterTypes()));
+            }
+        }
+        Map<String, Integer> counts = new HashMap<>();
+        for (Map.Entry<String, Set<String>> e : sigsByNameArity.entrySet()) {
+            counts.put(e.getKey(), e.getValue().size());
+        }
+        return counts;
+    }
+
+    private static boolean hasTypedKeyFor(Set<String> implKeys, String mname) {
+        String prefix = mname + "#";
+        for (String k : implKeys) {
+            if (k.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
     private static void emitInterfaceBridges(
             ClassWriter cw, String binaryName, Class<?>[] interfaces, Map<String, Fn> methodImpls) {
+        Set<String> implKeys = methodImpls != null ? methodImpls.keySet() : Collections.emptySet();
+        Map<String, Integer> arityCounts = countInterfaceArities(Arrays.asList(interfaces));
         Set<String> emitted = new HashSet<>();
         for (Class<?> iface : interfaces) {
             boolean isProtoIface = Protocol.findByInterface(iface) != null;
             for (Method m : iface.getMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) continue;
+                String mname = m.getName();
                 String desc = methodDesc(m.getReturnType(), m.getParameterTypes());
-                String sigKey = m.getName() + desc;
+                String sigKey = mname + desc;
                 if (!emitted.add(sigKey)) continue;
                 if (isProtoIface) {
-                    String origName = PROTO_MANGLED_TO_NAME.getOrDefault(m.getName(), m.getName());
-                    cw.emitDispatchBridgeWithKey(binaryName, m.getName(), origName, m.getReturnType(), m.getParameterTypes());
+                    String origName = PROTO_MANGLED_TO_NAME.getOrDefault(mname, mname);
+                    cw.emitDispatchBridgeWithKey(binaryName, mname, origName, m.getReturnType(), m.getParameterTypes());
                 } else {
-                    cw.emitDispatchBridge(binaryName, m.getName(), m.getReturnType(), m.getParameterTypes());
+                    String typedKey = typedMethodKey(mname, m.getParameterTypes());
+                    int overloads = arityCounts.getOrDefault(mname + "/" + m.getParameterCount(), 1);
+                    if (implKeys.contains(typedKey)) {
+                        cw.emitDispatchBridgeWithKey(binaryName, mname, typedKey, m.getReturnType(), m.getParameterTypes());
+                    } else if (overloads > 1 && implKeys.contains(mname) && !hasTypedKeyFor(implKeys, mname)) {
+                        throw new IllegalArgumentException("Must hint overloaded method: " + mname);
+                    } else if (overloads > 1) {
+                        cw.emitDispatchBridgeWithKey(binaryName, mname, typedKey, m.getReturnType(), m.getParameterTypes());
+                    } else {
+                        cw.emitDispatchBridge(binaryName, mname, m.getReturnType(), m.getParameterTypes());
+                    }
                 }
             }
         }
         // Also emit Object methods (toString/equals/hashCode) if explicitly overridden in methodImpls
-        for (String name : methodImpls.keySet()) {
+        for (String name : implKeys) {
             if ("toString".equals(name) && emitted.add("toString()Ljava/lang/String;")) {
                 cw.emitDispatchBridge(binaryName, "toString", String.class, new Class<?>[0]);
             } else if ("hashCode".equals(name) && emitted.add("hashCode()I")) {
@@ -766,6 +845,7 @@ public final class TypeFactory {
         cw.addField(0x0012, "__protoImpls", "Ljava/util/Map;");
         cw.emitReifyBoilerplate();
 
+        Map<String, Integer> arityCounts = countInterfaceArities(interfaces);
         Set<String> emitted = new HashSet<>();
         emitted.add("meta()Lcljl/lang/PersistentHashMap;");
         emitted.add("meta()Lclojure/lang/IPersistentMap;");
@@ -779,13 +859,24 @@ public final class TypeFactory {
             for (Method m : iface.getMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) continue;
                 String mname = m.getName();
+                String typedKey = typedMethodKey(mname, m.getParameterTypes());
                 String dispatchKey = isProtoIface ? PROTO_MANGLED_TO_NAME.getOrDefault(mname, mname) : mname;
                 // Keep default interface methods inherited from the interface unless explicitly overridden
-                if (m.isDefault() && !implKeys.contains(mname) && !implKeys.contains(dispatchKey)) {
+                if (m.isDefault() && !implKeys.contains(mname) && !implKeys.contains(dispatchKey) && !implKeys.contains(typedKey)) {
                     continue;
                 }
                 String desc = methodDesc(m.getReturnType(), m.getParameterTypes());
                 if (!emitted.add(mname + desc)) continue;
+                if (!isProtoIface) {
+                    int overloads = arityCounts.getOrDefault(mname + "/" + m.getParameterCount(), 1);
+                    if (implKeys.contains(typedKey)) {
+                        dispatchKey = typedKey;
+                    } else if (overloads > 1 && implKeys.contains(mname) && !hasTypedKeyFor(implKeys, mname)) {
+                        throw new IllegalArgumentException("Must hint overloaded method: " + mname);
+                    } else if (overloads > 1) {
+                        dispatchKey = typedKey;
+                    }
+                }
                 cw.emitReifyMethodBridge(mname, dispatchKey, m.getReturnType(), m.getParameterTypes());
             }
         }
@@ -817,22 +908,36 @@ public final class TypeFactory {
         String internalName = binaryName.replace('.', '/');
         String superInternal = superClass.getName().replace('.', '/');
 
+        boolean isSerializable = java.io.Serializable.class.isAssignableFrom(superClass);
         List<String> ifaceList = new ArrayList<>();
-        ifaceList.add("cljl/TypeFactory$ProxyObject");
+        ifaceList.add("clojure/lang/IProxy");
         for (Class<?> c : interfaces) {
+            if (java.io.Serializable.class.isAssignableFrom(c)) isSerializable = true;
             ifaceList.add(c.getName().replace('.', '/'));
         }
 
         ClassWriter cw = new ClassWriter(internalName, superInternal, ifaceList.toArray(new String[0]), 0x0001);
-        cw.addField(0x00c2, "__mappings", "Lcljl/lang/PersistentHashMap;"); // PRIVATE | VOLATILE | TRANSIENT
-        cw.emitProxyMappingsAccessors();
-        cw.emitProxySerializationGuards();
+        cw.addField(0x00c2, "__clojureFnMap", "Lclojure/lang/IPersistentMap;"); // PRIVATE | VOLATILE | TRANSIENT
 
-        // Forward accessible (public/protected) constructors from superclass (skip private & package-private)
+        // 1. Constructors first (sorted deterministically by param count, then descriptor)
+        List<Constructor<?>> ctors = new ArrayList<>();
         for (Constructor<?> ctor : superClass.getDeclaredConstructors()) {
             int cmod = ctor.getModifiers();
             if (!Modifier.isPublic(cmod) && !Modifier.isProtected(cmod)) continue;
+            ctors.add(ctor);
+        }
+        ctors.sort(Comparator.<Constructor<?>>comparingInt(Constructor::getParameterCount)
+                .thenComparing(c -> methodDesc(void.class, c.getParameterTypes())));
+        for (Constructor<?> ctor : ctors) {
             cw.emitProxyCtor(superInternal, ctor.getParameterTypes());
+        }
+
+        // 2. IProxy methods directly in canonical order
+        cw.emitProxyMappingsAccessors();
+
+        // 3. Serialization guards only if proxy is Serializable
+        if (isSerializable) {
+            cw.emitProxySerializationGuards();
         }
 
         // Record final methods from superclass hierarchy so interfaces never override them
@@ -846,38 +951,51 @@ public final class TypeFactory {
             }
         }
 
-        // Override overridable methods
-        List<Method> toOverride = new ArrayList<>();
-        for (Class<?> iface : interfaces) {
-            for (Method m : iface.getMethods()) {
-                if (Modifier.isStatic(m.getModifiers())) continue;
-                String sig = m.getName() + methodDesc(m.getReturnType(), m.getParameterTypes());
-                if (seen.add(sig)) toOverride.add(m);
-            }
-        }
+        Comparator<Method> methodOrder = Comparator.comparingInt(Method::getParameterCount)
+                .thenComparing(Method::getName)
+                .thenComparing(m -> methodDesc(m.getReturnType(), m.getParameterTypes()));
+
+        // 4. Superclass overridable methods first (including Object.clone/hashCode/toString/equals)
+        List<Method> superMethods = new ArrayList<>();
         for (Class<?> cur = superClass; cur != null; cur = cur.getSuperclass()) {
             for (Method m : cur.getDeclaredMethods()) {
                 int mod = m.getModifiers();
                 if (Modifier.isStatic(mod) || Modifier.isFinal(mod)) continue;
                 if (!Modifier.isPublic(mod) && !Modifier.isProtected(mod)) continue;
                 if (m.getDeclaringClass() == Object.class
-                        && !("toString".equals(m.getName()) || "equals".equals(m.getName()) || "hashCode".equals(m.getName()))) {
+                        && !("clone".equals(m.getName()) || "toString".equals(m.getName())
+                                || "equals".equals(m.getName()) || "hashCode".equals(m.getName()))) {
                     continue;
                 }
                 String sig = m.getName() + methodDesc(m.getReturnType(), m.getParameterTypes());
-                if (seen.add(sig)) toOverride.add(m);
+                if (seen.add(sig)) superMethods.add(m);
             }
         }
+        superMethods.sort(methodOrder);
+
+        // 5. Interface methods sorted by (paramCount, name, descriptor)
+        List<Method> ifaceMethods = new ArrayList<>();
+        for (Class<?> iface : interfaces) {
+            for (Method m : iface.getMethods()) {
+                if (Modifier.isStatic(m.getModifiers())) continue;
+                String sig = m.getName() + methodDesc(m.getReturnType(), m.getParameterTypes());
+                if (seen.add(sig)) ifaceMethods.add(m);
+            }
+        }
+        ifaceMethods.sort(methodOrder);
+
+        List<Method> toOverride = new ArrayList<>(superMethods.size() + ifaceMethods.size());
+        toOverride.addAll(superMethods);
+        toOverride.addAll(ifaceMethods);
+
         for (Method m : toOverride) {
             boolean hasSuper = !m.getDeclaringClass().isInterface() && !Modifier.isAbstract(m.getModifiers());
             String ownerInternal = m.getDeclaringClass().getName().replace('.', '/');
             cw.emitProxyOverrideMethod(m.getName(), m.getReturnType(), m.getParameterTypes(), hasSuper, ownerInternal);
-            if (hasSuper) {
-                cw.emitProxySuperBridge(m.getName(), m.getReturnType(), m.getParameterTypes(), ownerInternal);
-            }
         }
 
         byte[] bytes = cw.toByteArray();
+        GenClass.writeClassFileIfCompiling(internalName, bytes);
         return LOADER.define(binaryName, bytes);
     }
 
@@ -886,19 +1004,12 @@ public final class TypeFactory {
     }
 
     public static Object initProxy(Object proxy, PersistentHashMap mappings) {
-        ((ProxyObject) proxy).__setMappings(mappings);
+        ((clojure.lang.IProxy) proxy).__initClojureFnMappings(mappings);
         return proxy;
     }
 
     public static Object updateProxy(Object proxy, PersistentHashMap mappings) {
-        ProxyObject p = (ProxyObject) proxy;
-        PersistentHashMap cur = p.__getMappings();
-        if (cur == null) cur = PersistentHashMap.EMPTY;
-        for (ISeq s = mappings.seq(); s != null; s = s.next()) {
-            Map.Entry<?, ?> me = (Map.Entry<?, ?>) s.first();
-            cur = cur.assoc(me.getKey(), me.getValue());
-        }
-        p.__setMappings(cur);
+        ((clojure.lang.IProxy) proxy).__updateClojureFnMappings(mappings);
         return proxy;
     }
 
@@ -908,8 +1019,8 @@ public final class TypeFactory {
         }
     }
 
-    public static PersistentHashMap proxyMappings(Object proxy) {
-        return ((ProxyObject) proxy).__getMappings();
+    public static clojure.lang.IPersistentMap proxyMappings(Object proxy) {
+        return ((clojure.lang.IProxy) proxy).__getClojureFnMappings();
     }
 
     public static String proxyName(Class<?> superClass, Class<?>[] interfaces) {
@@ -1747,18 +1858,29 @@ public final class TypeFactory {
         }
 
         void emitProxyMappingsAccessors() {
+            MethodAssembler init = new MethodAssembler(this);
+            init.aload(0);
+            init.aload(1);
+            init.putfield(className, "__clojureFnMap", "Lclojure/lang/IPersistentMap;");
+            init.vreturn();
+            addCodeMethod(0x0001, "__initClojureFnMappings", "(Lclojure/lang/IPersistentMap;)V", 2, 2, init.toBytes());
+
+            MethodAssembler upd = new MethodAssembler(this);
+            upd.aload(0);
+            upd.aload(0);
+            upd.getfield(className, "__clojureFnMap", "Lclojure/lang/IPersistentMap;");
+            upd.aload(1);
+            upd.invokestatic("cljl/TypeFactory", "mergeProxyMappings",
+                    "(Lclojure/lang/IPersistentMap;Lclojure/lang/IPersistentMap;)Lclojure/lang/IPersistentMap;");
+            upd.putfield(className, "__clojureFnMap", "Lclojure/lang/IPersistentMap;");
+            upd.vreturn();
+            addCodeMethod(0x0001, "__updateClojureFnMappings", "(Lclojure/lang/IPersistentMap;)V", 4, 2, upd.toBytes());
+
             MethodAssembler get = new MethodAssembler(this);
             get.aload(0);
-            get.getfield(className, "__mappings", "Lcljl/lang/PersistentHashMap;");
+            get.getfield(className, "__clojureFnMap", "Lclojure/lang/IPersistentMap;");
             get.areturn();
-            addCodeMethod(0x0001, "__getMappings", "()Lcljl/lang/PersistentHashMap;", 2, 1, get.toBytes());
-
-            MethodAssembler set = new MethodAssembler(this);
-            set.aload(0);
-            set.aload(1);
-            set.putfield(className, "__mappings", "Lcljl/lang/PersistentHashMap;");
-            set.vreturn();
-            addCodeMethod(0x0001, "__setMappings", "(Lcljl/lang/PersistentHashMap;)V", 2, 2, set.toBytes());
+            addCodeMethod(0x0001, "__getClojureFnMappings", "()Lclojure/lang/IPersistentMap;", 2, 1, get.toBytes());
         }
 
         void emitProxyCtor(String superInternal, Class<?>[] paramTypes) {
@@ -1789,7 +1911,7 @@ public final class TypeFactory {
             ma.aload(0);
             ma.ldcString(mname);
             ma.invokestatic("cljl/TypeFactory", "lookupProxyFn",
-                    "(Lcljl/TypeFactory$ProxyObject;Ljava/lang/String;)Lcljl/Fn;");
+                    "(Lclojure/lang/IProxy;Ljava/lang/String;)Lcljl/Fn;");
             ma.astore(fnLocal);
             ma.aload(fnLocal);
             int notFoundJump = ma.ifNullPlaceholder();
@@ -1859,8 +1981,20 @@ public final class TypeFactory {
             addCodeMethod(0x0002, "readObjectNoData", "()V", 2, 1, rond.toBytes());
         }
 
+        private String sourceFile;
+
+        void setSourceFile(String sourceFile) {
+            this.sourceFile = sourceFile;
+        }
+
         byte[] toByteArray() {
             try {
+                int sfAttrNameIdx = 0;
+                int sfValueIdx = 0;
+                if (sourceFile != null && !sourceFile.isEmpty()) {
+                    sfAttrNameIdx = addUtf8("SourceFile");
+                    sfValueIdx = addUtf8(sourceFile);
+                }
                 ByteArrayOutputStream baos = new ByteArrayOutputStream(1024);
                 DataOutputStream out = new DataOutputStream(baos);
                 out.writeInt(0xCAFEBABE);
@@ -1877,7 +2011,14 @@ public final class TypeFactory {
                 for (byte[] f : fields) out.write(f);
                 out.writeShort(methods.size());
                 for (byte[] m : methods) out.write(m);
-                out.writeShort(0);
+                if (sfAttrNameIdx != 0) {
+                    out.writeShort(1);
+                    out.writeShort(sfAttrNameIdx);
+                    out.writeInt(2);
+                    out.writeShort(sfValueIdx);
+                } else {
+                    out.writeShort(0);
+                }
                 out.flush();
                 return baos.toByteArray();
             } catch (IOException e) { throw new RuntimeException(e); }

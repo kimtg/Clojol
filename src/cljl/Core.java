@@ -121,7 +121,9 @@ public final class Core {
     }
 
     private static Object expandDefn(Object[] args) {
-        Symbol name = (Symbol) args[0];
+        if (args.length < 2 || !(args[0] instanceof Symbol name) || name.ns != null) {
+            throw new clojure.lang.ExceptionInfo("Call to clojure.core/defn did not conform to spec.", PersistentHashMap.EMPTY);
+        }
         int idx = 1;
         PersistentHashMap meta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
         if (idx < args.length && args[idx] instanceof String doc) {
@@ -136,8 +138,11 @@ public final class Core {
             idx++;
         }
         int endIdx = args.length;
+        if (idx >= endIdx) {
+            throw new clojure.lang.ExceptionInfo("Call to clojure.core/defn did not conform to spec.", PersistentHashMap.EMPTY);
+        }
         Keyword arglistsKw = Keyword.intern("arglists");
-        if (idx < endIdx && !(args[idx] instanceof PersistentVector)) {
+        if (!(args[idx] instanceof PersistentVector)) {
             if (args[endIdx - 1] instanceof IPersistentMap tailAttr) {
                 for (ISeq s = tailAttr.seq(); s != null; s = s.next()) {
                     Map.Entry<?, ?> me = (Map.Entry<?, ?>) s.first();
@@ -145,18 +150,22 @@ public final class Core {
                 }
                 endIdx--;
             }
-            if (!meta.containsKey(arglistsKw)) {
-                List<Object> arglists = new ArrayList<>();
-                for (int i = idx; i < endIdx; i++) {
-                    if (args[i] instanceof ISeq clause && clause.first() != null) {
-                        arglists.add(clause.first());
-                    }
-                }
-                if (!arglists.isEmpty()) {
-                    meta = meta.assoc(arglistsKw, PersistentList.createFromArray(quoteSym, PersistentList.create(arglists)));
+            if (idx >= endIdx) {
+                throw new clojure.lang.ExceptionInfo("Call to clojure.core/defn did not conform to spec.", PersistentHashMap.EMPTY);
+            }
+            List<Object> arglists = new ArrayList<>();
+            for (int i = idx; i < endIdx; i++) {
+                if (args[i] instanceof ISeq clause && clause.seq() != null && clause.first() instanceof PersistentVector) {
+                    arglists.add(clause.first());
+                } else {
+                    throw new clojure.lang.ExceptionInfo("Call to clojure.core/defn did not conform to spec.", PersistentHashMap.EMPTY);
                 }
             }
-        } else if (idx < endIdx && args[idx] instanceof PersistentVector paramsVec) {
+            if (!meta.containsKey(arglistsKw) && !arglists.isEmpty()) {
+                meta = meta.assoc(arglistsKw, PersistentList.createFromArray(quoteSym, PersistentList.create(arglists)));
+            }
+        } else {
+            PersistentVector paramsVec = (PersistentVector) args[idx];
             if (!meta.containsKey(arglistsKw)) {
                 meta = meta.assoc(arglistsKw, PersistentList.createFromArray(quoteSym, PersistentList.createFromArray(paramsVec)));
             }
@@ -5953,11 +5962,11 @@ public final class Core {
                         for (ISeq s = clause.next(); s != null; s = s.next()) {
                             Object item = s.first();
                             if (Keyword.intern("name").equals(item)) hasName = true;
-                            gc.add(PersistentList.createFromArray(quoteSym, item));
+                            gc.add(item);
                         }
                         if (!hasName) {
                             gc.add(Keyword.intern("name"));
-                            gc.add(PersistentList.createFromArray(quoteSym, nsSym));
+                            gc.add(nsSym);
                         }
                         clauseForms.add(PersistentList.create(gc));
                     } else if (Keyword.intern("load").equals(head)) {

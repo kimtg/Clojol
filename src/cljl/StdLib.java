@@ -1673,7 +1673,7 @@ public final class StdLib {
     }
 
     private static Object substituteAreTemplate(Object form, Map<Symbol, Object> subs) {
-        if (form instanceof Symbol s && s.ns == null) {
+        if (form instanceof Symbol s) {
             Symbol key = s.withMeta(null);
             if (subs.containsKey(key)) return subs.get(key);
             return form;

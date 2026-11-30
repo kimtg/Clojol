@@ -176,6 +176,12 @@ public final class Interop {
         return c != null && c.isInterface() && SAM_CACHE.get(c) != NO_SAM_SENTINEL;
     }
 
+    public static Method findSamMethod(Class<?> c) {
+        if (c == null || !c.isInterface()) return null;
+        Method m = SAM_CACHE.get(c);
+        return m == NO_SAM_SENTINEL ? null : m;
+    }
+
     public static Object adaptIfFunctionalInterface(Class<?> iface, Object val) {
         if (val instanceof Fn fn && iface != null && !iface.isInstance(val) && isFunctionalInterface(iface)) {
             return adaptFnToSam(iface, fn);
@@ -189,6 +195,10 @@ public final class Interop {
         Method sam = SAM_CACHE.get(iface);
         if (sam == NO_SAM_SENTINEL) {
             throw new IllegalArgumentException(iface.getName() + " is not a functional interface");
+        }
+        if (sam.getParameterCount() > 10) {
+            throw new ClassCastException("Cannot coerce " + fn.getClass().getName() + " to " + iface.getName()
+                    + " (SAM arity " + sam.getParameterCount() + " > 10)");
         }
         ClassLoader cl = iface.getClassLoader();
         if (cl == null) cl = RT.baseLoader();
@@ -1424,6 +1434,11 @@ public final class Interop {
         return new StaticMethodValueFn(clazz, methodName, paramTags, byArity);
     }
 
+    public static Fn createDynamicStaticMethodFn(Class<?> clazz, String methodName) {
+        return Fn.ofVarargs(clazz.getName() + "/" + methodName,
+                args -> invokeStaticMethod(clazz, methodName, args));
+    }
+
     public static Fn createInstanceMethodFn(Class<?> clazz, String methodName, Class<?>[] paramTags) {
         List<Method> matches = new ArrayList<>();
         for (Method m : clazz.getMethods()) {
@@ -1434,6 +1449,14 @@ public final class Interop {
         }
         Method[] byArity = buildUniqueByArity(clazz, clazz.getName() + "/." + methodName, matches, paramTags);
         return new InstanceMethodValueFn(clazz, methodName, paramTags, byArity);
+    }
+
+    public static Fn createDynamicInstanceMethodFn(Class<?> clazz, String methodName) {
+        return Fn.ofVarargs(clazz.getName() + "/." + methodName, args -> {
+            if (args.length < 1) throw new IllegalArgumentException(clazz.getName() + "/." + methodName + " requires target");
+            Object[] rest = args.length == 1 ? Fn.EMPTY_ARGS : Arrays.copyOfRange(args, 1, args.length);
+            return invokeInstanceMethod(args[0], methodName, rest);
+        });
     }
 
     public static Fn createConstructorFn(Class<?> clazz, Class<?>[] paramTags) {

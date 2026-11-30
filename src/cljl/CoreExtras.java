@@ -1034,8 +1034,11 @@ public final class CoreExtras {
         def(ns, "definterface*", new ExtraFn2(52, "definterface*"));
         defMacro(ns, "definterface", new ExtraFnV(61, "definterface"));
 
-        def(ns, "gen-interface", new ExtraFnV(62, "gen-interface"));
-        def(ns, "gen-class", new ExtraFnV(63, "gen-class"));
+        def(ns, "gen-interface*", new ExtraFnV(62, "gen-interface*"));
+        defMacro(ns, "gen-interface", new ExtraFnV(73, "gen-interface"));
+        def(ns, "gen-class*", new ExtraFnV(63, "gen-class*"));
+        defMacro(ns, "gen-class", new ExtraFnV(74, "gen-class"));
+        def(ns, "validate-generate-class-options", Fn.of1("validate-generate-class-options", GenClass::validateGenerateClassOptions));
 
         // Proxy family
         def(ns, "get-proxy-class", new ExtraFnV(64, "get-proxy-class"));
@@ -1184,18 +1187,17 @@ public final class CoreExtras {
             }
             List<Object> protoM = new ArrayList<>();
             for (Map.Entry<String, List<ISeq>> e : specGrouped.entrySet()) {
-                protoM.add(Keyword.intern(e.getKey()));
-                protoM.add(buildMethodFnForm(e.getValue(), true));
+                if (!hasDuplicateArity(e.getValue())) {
+                    protoM.add(Keyword.intern(e.getKey()));
+                    protoM.add(buildMethodFnForm(e.getValue(), true));
+                }
             }
             protoMapKVs.add(spec);
             protoMapKVs.add(RT.cons(Symbol.intern("clojure.core", "hash-map"), PersistentList.create(protoM)));
         }
-        List<Object> javaMethodNames = new ArrayList<>(javaMethodNameSet);
         List<Object> javaMapKVs = new ArrayList<>();
-        for (Map.Entry<String, List<ISeq>> e : allJavaGrouped.entrySet()) {
-            javaMapKVs.add(e.getKey());
-            javaMapKVs.add(buildMethodFnForm(e.getValue(), true));
-        }
+        emitJavaMethodKVs(javaMapKVs, javaMethodNameSet, allJavaGrouped);
+        List<Object> javaMethodNames = new ArrayList<>(javaMethodNameSet);
 
         if (isRecord) {
             Object defineClsForm = PersistentList.createFromArray(
@@ -1530,6 +1532,77 @@ public final class CoreExtras {
         return RT.cons(Symbol.intern("clojure.core", "fn"), PersistentList.create(effective));
     }
 
+    private static boolean hasDuplicateArity(List<ISeq> clauses) {
+        if (clauses.size() <= 1) return false;
+        Set<Integer> seen = new HashSet<>();
+        for (ISeq cl : clauses) {
+            if (cl != null && cl.first() instanceof PersistentVector pv) {
+                if (!seen.add(pv.count())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean clauseHasParamHint(ISeq clause) {
+        if (clause == null || !(clause.first() instanceof PersistentVector pv)) return false;
+        Keyword tagKw = Keyword.intern("tag");
+        for (int i = 1; i < pv.count(); i++) {
+            Object p = pv.nth(i);
+            if (p instanceof IObj io && io.meta() != null && io.meta().valAt(tagKw) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String clauseParamSig(ISeq clause) {
+        if (clause == null || !(clause.first() instanceof PersistentVector pv)) return "";
+        Keyword tagKw = Keyword.intern("tag");
+        Namespace cur = RT.currentNS();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i < pv.count(); i++) {
+            if (i > 1) sb.append(',');
+            Object p = pv.nth(i);
+            Object tag = (p instanceof IObj io && io.meta() != null) ? io.meta().valAt(tagKw) : null;
+            if (tag == null) {
+                sb.append("java.lang.Object");
+            } else {
+                Class<?> c = Interop.resolveClass(cur, tag.toString());
+                sb.append(c != null ? c.getName() : tag.toString());
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void emitJavaMethodKVs(
+            List<Object> javaMapKVs, Set<String> nameSet, Map<String, List<ISeq>> grouped) {
+        for (Map.Entry<String, List<ISeq>> e : grouped.entrySet()) {
+            String mname = e.getKey();
+            List<ISeq> clauses = e.getValue();
+            if (hasDuplicateArity(clauses)) {
+                for (ISeq cl : clauses) {
+                    String typedKey = mname + "#" + clauseParamSig(cl);
+                    if (nameSet != null) nameSet.add(typedKey);
+                    javaMapKVs.add(typedKey);
+                    javaMapKVs.add(buildMethodFnForm(Collections.singletonList(cl), true));
+                }
+            } else {
+                Object fnForm = buildMethodFnForm(clauses, true);
+                if (nameSet != null) nameSet.add(mname);
+                javaMapKVs.add(mname);
+                javaMapKVs.add(fnForm);
+                for (ISeq cl : clauses) {
+                    if (clauseHasParamHint(cl)) {
+                        String typedKey = mname + "#" + clauseParamSig(cl);
+                        if (nameSet != null) nameSet.add(typedKey);
+                        javaMapKVs.add(typedKey);
+                        javaMapKVs.add(buildMethodFnForm(Collections.singletonList(cl), true));
+                    }
+                }
+            }
+        }
+    }
+
     private static Object expandReify(Object[] args) {
         List<Object> specs = new ArrayList<>();
         Map<String, List<ISeq>> allJavaGrouped = new LinkedHashMap<>();
@@ -1547,17 +1620,16 @@ public final class CoreExtras {
             }
             List<Object> protoM = new ArrayList<>();
             for (Map.Entry<String, List<ISeq>> e : specGrouped.entrySet()) {
-                protoM.add(Keyword.intern(e.getKey()));
-                protoM.add(buildMethodFnForm(e.getValue(), true));
+                if (!hasDuplicateArity(e.getValue())) {
+                    protoM.add(Keyword.intern(e.getKey()));
+                    protoM.add(buildMethodFnForm(e.getValue(), true));
+                }
             }
             protoMapKVs.add(spec);
             protoMapKVs.add(RT.cons(Symbol.intern("clojure.core", "hash-map"), PersistentList.create(protoM)));
         }
         List<Object> javaMapKVs = new ArrayList<>();
-        for (Map.Entry<String, List<ISeq>> e : allJavaGrouped.entrySet()) {
-            javaMapKVs.add(e.getKey());
-            javaMapKVs.add(buildMethodFnForm(e.getValue(), true));
-        }
+        emitJavaMethodKVs(javaMapKVs, null, allJavaGrouped);
         return PersistentList.createFromArray(
                 Symbol.intern("clojure.core", "reify*"),
                 PersistentVector.create(specs),
@@ -1863,7 +1935,7 @@ public final class CoreExtras {
                     Collections.addAll(q, cur.getInterfaces());
                 }
             }
-            return all.isEmpty() ? null : PersistentHashSet.create(all);
+            return all.isEmpty() ? null : PersistentHashSet.create(all.toArray());
         
             }
             case 17: {
@@ -3646,23 +3718,31 @@ public final class CoreExtras {
                                 args.length > 1 ? PersistentList.createFromArraySlice(args, 1) : PersistentList.EMPTY))); }
             case 62: {
                 Object[] args = _args;
-            String name = getOpt(args, "name").toString();
-            Object methodsObj = getOpt(args, "methods");
-            List<TypeFactory.MethodSig> ms = new ArrayList<>();
-            for (ISeq s = RT.seq(methodsObj); s != null; s = s.next()) {
-                PersistentVector sig = (PersistentVector) s.first();
-                String mname = sig.nth(0).toString();
-                PersistentVector pv = (PersistentVector) sig.nth(1);
-                Class<?>[] ptypes = new Class<?>[pv.count()];
-                for (int i = 0; i < ptypes.length; i++) {
-                    Class<?> c = Interop.resolveClass(RT.currentNS(), pv.nth(i).toString());
-                    ptypes[i] = c != null ? c : Object.class;
+                Object nameObj = null;
+                Object methodsObj = null;
+                Object extendsObj = null;
+                for (int i = 0; i + 1 < args.length; i += 2) {
+                    Object k = args[i];
+                    if (Keyword.intern("name").equals(k)) nameObj = args[i + 1];
+                    else if (Keyword.intern("methods").equals(k)) methodsObj = args[i + 1];
+                    else if (Keyword.intern("extends").equals(k)) extendsObj = args[i + 1];
                 }
-                Class<?> ret = Interop.resolveClass(RT.currentNS(), sig.nth(2).toString());
-                ms.add(new TypeFactory.MethodSig(mname, ret != null ? ret : Object.class, ptypes));
-            }
-            return TypeFactory.defineInterface(name, ms);
-        
+                if (nameObj == null) throw new IllegalArgumentException("gen-interface requires :name");
+                String name = nameObj.toString().replace('-', '_');
+                List<TypeFactory.MethodSig> ms = new ArrayList<>();
+                for (ISeq s = RT.seq(methodsObj); s != null; s = s.next()) {
+                    PersistentVector sig = (PersistentVector) s.first();
+                    String mname = sig.nth(0).toString();
+                    PersistentVector pv = (PersistentVector) sig.nth(1);
+                    Class<?>[] ptypes = new Class<?>[pv.count()];
+                    for (int i = 0; i < ptypes.length; i++) {
+                        Class<?> c = Interop.resolveClass(RT.currentNS(), pv.nth(i).toString());
+                        ptypes[i] = c != null ? c : Object.class;
+                    }
+                    Class<?> ret = Interop.resolveClass(RT.currentNS(), sig.nth(2).toString());
+                    ms.add(new TypeFactory.MethodSig(mname, ret != null ? ret : Object.class, ptypes));
+                }
+                return TypeFactory.defineInterface(name, ms);
             }
             case 63: { Object[] args = _args; return (GenClass.genClass(args)); }
             default: throw new IllegalStateException("Invalid dispatcher id: " + _id);
@@ -3724,14 +3804,21 @@ public final class CoreExtras {
             }
             case 67: {
                 Object[] args = _args;
-            Symbol mname = Symbol.intern("__super_" + args[0]);
-            List<Object> dot = new ArrayList<>();
-            dot.add(Symbol.intern("."));
-            dot.add(Symbol.intern("this"));
-            dot.add(mname);
-            for (int i = 1; i < args.length; i++) dot.add(args[i]);
-            return PersistentList.create(dot);
-        
+                Symbol mname = (Symbol) args[0];
+                List<Object> dot = new ArrayList<>();
+                dot.add(Symbol.intern("."));
+                dot.add(Symbol.intern("this"));
+                dot.add(mname);
+                for (int i = 1; i < args.length; i++) dot.add(args[i]);
+                Object fnForm = PersistentList.createFromArray(
+                        Symbol.intern("fn*"),
+                        PersistentVector.EMPTY,
+                        PersistentList.create(dot));
+                return PersistentList.createFromArray(
+                        Symbol.intern("clojure.core", "proxy-call-with-super"),
+                        fnForm,
+                        Symbol.intern("this"),
+                        mname.name);
             }
             case 68: {
                 // register-record-class*: defines JVM record class & constructors before method fns compile
@@ -3911,6 +3998,28 @@ public final class CoreExtras {
                 TypeFactory.setClassMethods(binaryName, javaMethods);
                 TypeFactory.bindRecordProtocolMethods(typeCls, protoImpls);
                 return typeCls;
+            }
+            case 73: {
+                // gen-interface macro: quotes all option args and calls gen-interface*
+                Object[] args = _args;
+                List<Object> form = new ArrayList<>(args.length + 1);
+                form.add(Symbol.intern("clojure.core", "gen-interface*"));
+                Symbol quoteSym = Symbol.intern("quote");
+                for (Object a : args) {
+                    form.add(PersistentList.createFromArray(quoteSym, a));
+                }
+                return PersistentList.create(form);
+            }
+            case 74: {
+                // gen-class macro: quotes all option args and calls gen-class*
+                Object[] args = _args;
+                List<Object> form = new ArrayList<>(args.length + 1);
+                form.add(Symbol.intern("clojure.core", "gen-class*"));
+                Symbol quoteSym = Symbol.intern("quote");
+                for (Object a : args) {
+                    form.add(PersistentList.createFromArray(quoteSym, a));
+                }
+                return PersistentList.create(form);
             }
             default: throw new IllegalStateException("Invalid dispatcher id: " + _id);
         }

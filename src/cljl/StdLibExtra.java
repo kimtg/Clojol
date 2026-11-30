@@ -365,6 +365,32 @@ public final class StdLibExtra {
                   Reflector
                   (do-reflect [_ typeref]
                     (__reflect-class classloader typeref)))
+                (defrecord AsmReflector [classloader]
+                  Reflector
+                  (do-reflect [_ typeref]
+                    (__reflect-class classloader typeref)))
+                (defn- internal-name->class-symbol [name]
+                  (symbol (.replace (str name) \\/ \\.)))
+                (defn- field-descriptor->class-symbol [d]
+                  (let [s (str d)]
+                    (loop [i 0 dims 0]
+                      (if (and (< i (.length s)) (= \\[ (.charAt s i)))
+                        (recur (inc i) (inc dims))
+                        (let [base (case (.charAt s i)
+                                     \\Z "boolean"
+                                     \\B "byte"
+                                     \\C "char"
+                                     \\S "short"
+                                     \\I "int"
+                                     \\J "long"
+                                     \\F "float"
+                                     \\D "double"
+                                     \\V "void"
+                                     \\L (let [sub (.substring s (inc i) (dec (.length s)))]
+                                          (.replace sub \\/ \\.))
+                                     (.substring s i))
+                              suffix (apply str (repeat dims "<>"))]
+                          (symbol (str base suffix)))))))
                 (def default-reflector (->JavaReflector (clojure.lang.RT/baseLoader)))
                 (defn type-reflect [typeref & options]
                   (let [{:keys [ancestors reflector] :or {reflector default-reflector}}

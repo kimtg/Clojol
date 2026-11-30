@@ -890,7 +890,7 @@ public final class Compiler {
                 return new VectorNode(elems);
             }
 
-            if (form instanceof IPersistentMap pm) {
+            if (form instanceof IPersistentMap pm && !(form instanceof clojure.lang.IRecord)) {
                 PersistentHashMap formMeta = (pm instanceof IMeta im) ? im.meta() : null;
                 if (pm.count() == 0) {
                     return new ConstNode(formMeta != null ? PersistentArrayMap.EMPTY.withMeta(formMeta) : PersistentArrayMap.EMPTY);
@@ -1152,8 +1152,8 @@ public final class Compiler {
                     Class<?> cls = Interop.resolveClass(cur, sym.ns);
                     if (cls != null) {
                         Class<?>[] paramTags = extractParamTags(sym, cur);
-                        Node[] argNodes = compileArgs(args, scope);
                         if ("new".equals(sym.name)) {
+                            Node[] argNodes = compileJavaCallArgs(cls, null, false, true, args, scope);
                             if (paramTags != null && !paramTagsArityMatches(paramTags, argNodes.length)) {
                                 throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/new, expected " + paramTags.length + ", received " + argNodes.length + locSuffix());
                             }
@@ -1161,18 +1161,18 @@ public final class Compiler {
                             return new NewNode(cls, argNodes, paramTags);
                         }
                         if (sym.name.startsWith(".") && sym.name.length() > 1) {
-                            if (argNodes.length < 1) {
+                            int totalArgs = RT.count(args);
+                            if (totalArgs < 1) {
                                 throw new IllegalArgumentException(sym + " requires a target instance" + locSuffix());
                             }
-                            Node targetNode = argNodes[0];
-                            Node[] restArgs = argNodes.length == 1
-                                    ? EMPTY_NODES
-                                    : Arrays.copyOfRange(argNodes, 1, argNodes.length);
+                            Node targetNode = compile(args.first(), scope, false);
+                            Node[] restArgs = compileJavaCallArgs(cls, sym.name.substring(1), false, false, args.next(), scope);
                             if (paramTags != null && !paramTagsArityMatches(paramTags, restArgs.length)) {
                                 throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/" + sym.name + ", expected " + paramTags.length + ", received " + restArgs.length + locSuffix());
                             }
                             return new InstanceMethodNode(targetNode, sym.name.substring(1), restArgs, cls, paramTags);
                         }
+                        Node[] argNodes = compileJavaCallArgs(cls, sym.name, true, false, args, scope);
                         if (paramTags != null && !paramTagsArityMatches(paramTags, argNodes.length)) {
                             throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/" + sym.name + ", expected " + paramTags.length + ", received " + argNodes.length + locSuffix());
                         }
@@ -1384,6 +1384,19 @@ public final class Compiler {
         }
         PersistentHashMap finalMeta = applyElideMeta(meta);
         v.setMeta(finalMeta);
+        if (!v.isDynamic() && sym.name.length() > 2 && sym.name.startsWith("*") && sym.name.endsWith("*")) {
+            Object errObj = RT.ERR.deref();
+            if (errObj instanceof java.io.Writer w) {
+                try {
+                    String src = fileObj != null ? fileObj.toString() : "NO_SOURCE_PATH";
+                    String ln = defLine != null ? String.valueOf(defLine) : "0";
+                    w.write("Warning: " + sym.name + " not declared dynamic and thus is not dynamically rebindable, "
+                            + "but its name suggests otherwise. Please either indicate ^:dynamic " + sym.name
+                            + " or change the name. (" + src + ":" + ln + ")\n");
+                    w.flush();
+                } catch (java.io.IOException ignored) {}
+            }
+        }
         return new DefNode(v, initNode, metaNode, initNode != null ? finalMeta : null);
     }
 
@@ -2152,6 +2165,94 @@ public final class Compiler {
         return tryNode;
     }
 
+    private static Class<?>[] findSamParamTypesForArg(Class<?> targetCls, String methodName, boolean isStatic, boolean isCtor, int argc, int argIdx) {
+        if (targetCls == null) return null;
+        if (isCtor) {
+            for (java.lang.reflect.Constructor<?> c : targetCls.getConstructors()) {
+                if (c.getParameterCount() == argc) {
+                    java.lang.reflect.Method sam = Interop.findSamMethod(c.getParameterTypes()[argIdx]);
+                    if (sam != null) return sam.getParameterTypes();
+                }
+            }
+            return null;
+        }
+        for (java.lang.reflect.Method m : targetCls.getMethods()) {
+            if (m.getName().equals(methodName)
+                    && java.lang.reflect.Modifier.isStatic(m.getModifiers()) == isStatic
+                    && m.getParameterCount() == argc) {
+                java.lang.reflect.Method sam = Interop.findSamMethod(m.getParameterTypes()[argIdx]);
+                if (sam != null) return sam.getParameterTypes();
+            }
+        }
+        return null;
+    }
+
+    private static Node compileJavaCallArg(Object argForm, Class<?> targetCls, String methodName, boolean isStatic, boolean isCtor, int argc, int argIdx, Scope scope) {
+        if (argForm instanceof Symbol asym && asym.ns != null && extractParamTags(asym, RT.currentNS()) == null) {
+            Namespace cur = RT.currentNS();
+            Namespace targetNs = cur.lookupAlias(Symbol.intern(asym.ns));
+            if (targetNs == null) targetNs = Namespace.find(asym.ns);
+            if (targetNs == null && !StdLib.ensureLoaded(asym.ns)) {
+                Class<?> mCls = Interop.resolveClass(cur, asym.ns);
+                if (mCls != null && !"new".equals(asym.name)) {
+                    Class<?>[] samParams = findSamParamTypesForArg(targetCls, methodName, isStatic, isCtor, argc, argIdx);
+                    if (asym.name.startsWith(".") && asym.name.length() > 1) {
+                        String mn = asym.name.substring(1);
+                        if (samParams != null && samParams.length >= 1) {
+                            Class<?>[] instTags = Arrays.copyOfRange(samParams, 1, samParams.length);
+                            try {
+                                return new ConstNode(Interop.createInstanceMethodFn(mCls, mn, instTags));
+                            } catch (IllegalArgumentException ignored) {}
+                        }
+                        try {
+                            return new ConstNode(Interop.createInstanceMethodFn(mCls, mn, null));
+                        } catch (IllegalArgumentException ignored) {
+                            if (targetCls == null || samParams != null) {
+                                return new ConstNode(Interop.createDynamicInstanceMethodFn(mCls, mn));
+                            }
+                        }
+                    } else if (!Interop.hasStaticField(mCls, asym.name) && Interop.hasStaticMethod(mCls, asym.name)) {
+                        if (samParams != null) {
+                            try {
+                                return new ConstNode(Interop.createStaticMethodFn(mCls, asym.name, samParams));
+                            } catch (IllegalArgumentException ignored) {}
+                        }
+                        try {
+                            return new ConstNode(Interop.createStaticMethodFn(mCls, asym.name, null));
+                        } catch (IllegalArgumentException ignored) {
+                            if (targetCls == null || samParams != null) {
+                                return new ConstNode(Interop.createDynamicStaticMethodFn(mCls, asym.name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Node compiled = compile(argForm, scope, false);
+        if (argForm instanceof ISeq && argForm instanceof IMeta im && im.meta() != null) {
+            Object tag = im.meta().valAt(TAG_KW);
+            if (tag instanceof Symbol ts && ts.ns == null) {
+                if ("long".equals(ts.name) && !(compiled instanceof LongCastNode)) {
+                    compiled = new LongCastNode(compiled, false);
+                } else if ("double".equals(ts.name) && !(compiled instanceof DoubleCastNode)) {
+                    compiled = new DoubleCastNode(compiled);
+                }
+            }
+        }
+        return compiled;
+    }
+
+    private static Node[] compileJavaCallArgs(Class<?> targetCls, String methodName, boolean isStatic, boolean isCtor, ISeq argForms, Scope scope) {
+        if (argForms == null || argForms.seq() == null) return EMPTY_NODES;
+        int argc = RT.count(argForms);
+        Node[] nodes = new Node[argc];
+        int i = 0;
+        for (ISeq s = argForms; s != null; s = s.next(), i++) {
+            nodes[i] = compileJavaCallArg(s.first(), targetCls, methodName, isStatic, isCtor, argc, i, scope);
+        }
+        return nodes;
+    }
+
     private static Node compileNew(ISeq args, Scope scope) {
         Object classSpec = args.first();
         Class<?> cls;
@@ -2164,7 +2265,7 @@ public final class Compiler {
             throw new IllegalArgumentException("new requires a Class symbol" + locSuffix());
         }
         ISeq argForms = args.next();
-        Node[] argNodes = compileArgs(argForms, scope);
+        Node[] argNodes = compileJavaCallArgs(cls, null, false, true, argForms, scope);
         checkCtorReflection(cls, argForms, argNodes, scope);
         return new NewNode(cls, argNodes);
     }
@@ -2200,14 +2301,13 @@ public final class Compiler {
             memberName = memberName.substring(1);
         }
 
-        Node[] argNodes = compileArgs(argForms, scope);
-
         // Check if targetForm is a static Class symbol
         if (targetForm instanceof Symbol sym && sym.ns == null && (scope == null || scope.resolveLocal(sym) == -1)) {
             Var v = lookupVar(RT.currentNS(), sym, false);
             if (v == null) {
                 Class<?> cls = Interop.resolveClass(RT.currentNS(), sym.name);
                 if (cls != null) {
+                    Node[] argNodes = compileJavaCallArgs(cls, memberName, true, false, argForms, scope);
                     if (isField && argNodes.length == 0) {
                         return new StaticFieldNode(cls, memberName);
                     }
@@ -2219,6 +2319,7 @@ public final class Compiler {
 
         Node targetNode = compile(targetForm, scope, false);
         Class<?> hintedTarget = resolveTargetHintClass(targetForm, targetNode, scope);
+        Node[] argNodes = compileJavaCallArgs(hintedTarget, memberName, false, false, argForms, scope);
         if (paramTags == null && RT.truthy(RT.WARN_ON_REFLECTION.get())) {
             boolean isZeroArgMember = argNodes.length == 0 && !(memberPart instanceof ISeq);
             if (isField || isZeroArgMember) {

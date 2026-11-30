@@ -305,10 +305,7 @@ public final class GenClass {
             cw.addField(0x0011, stateField, "Ljava/lang/Object;"); // PUBLIC | FINAL
         }
 
-        // Static initializer: auto-load impl-ns when :load-impl-ns is true (default)
-        if (loadImplNs) {
-            cw.emitClinit(implNsName);
-        }
+        // Static initializer emitted after all methods so __var fields and optional loadImplNs share one <clinit>
 
         // Constructors (with :init super-arg forwarding and optional :factory static methods)
         List<Class<?>[]> ctorParamLists = new ArrayList<>();
@@ -402,49 +399,101 @@ public final class GenClass {
             }
         }
 
-        // Explicit :methods
+        // Track all method signatures to detect overloads and emit Clojure-compatible <munged>__var static fields
+        Map<String, Integer> methodNameCounts = new HashMap<>();
+        List<Object[]> explicitMethodSpecs = new ArrayList<>();
         Object methodsObj = opts.valAt(Keyword.intern("methods"));
         if (methodsObj != null) {
             for (ISeq s = RT.seq(methodsObj); s != null; s = s.next()) {
                 PersistentVector spec = (PersistentVector) s.first();
                 boolean isStatic = spec.meta() != null && RT.truthy(spec.meta().valAt(Keyword.intern("static")));
                 String mName = String.valueOf(spec.nth(0));
+                if (mName.contains("-")) {
+                    throw new IllegalArgumentException("Not a valid method name: " + mName);
+                }
                 Class<?>[] pTypes = resolveTypeList(curNs, spec.nth(1));
                 Class<?> retType = resolveTypeSpec(curNs, spec.nth(2));
                 if (retType == null) retType = Object.class;
-                String desc = methodDesc(retType, pTypes);
-                if (emitted.add(mName + desc)) {
-                    cw.emitMethod(implNsName, prefix, mName, isStatic, loadImplNs, retType, pTypes);
+                explicitMethodSpecs.add(new Object[]{mName, isStatic, retType, pTypes});
+                methodNameCounts.merge(mName, 1, Integer::sum);
+            }
+        }
+        List<Method> ifaceMethods = new ArrayList<>();
+        Set<String> seenCountSigs = new HashSet<>();
+        for (Object[] sp : explicitMethodSpecs) {
+            seenCountSigs.add(sp[0] + methodDesc((Class<?>) sp[2], (Class<?>[]) sp[3]));
+        }
+        for (Class<?> iface : ifaces) {
+            for (Method m : iface.getMethods()) {
+                if (Modifier.isStatic(m.getModifiers())) continue;
+                ifaceMethods.add(m);
+                if (seenCountSigs.add(m.getName() + methodDesc(m.getReturnType(), m.getParameterTypes()))) {
+                    methodNameCounts.merge(m.getName(), 1, Integer::sum);
                 }
+            }
+        }
+        List<Method> superMethods = collectOverridableSuperMethods(superClass);
+        for (Method m : superMethods) {
+            if (seenCountSigs.add(m.getName() + methodDesc(m.getReturnType(), m.getParameterTypes()))) {
+                methodNameCounts.merge(m.getName(), 1, Integer::sum);
+            }
+        }
+
+        LinkedHashMap<String, String> varFields = new LinkedHashMap<>();
+
+        // Explicit :methods
+        for (Object[] sp : explicitMethodSpecs) {
+            String mName = (String) sp[0];
+            boolean isStatic = (Boolean) sp[1];
+            Class<?> retType = (Class<?>) sp[2];
+            Class<?>[] pTypes = (Class<?>[]) sp[3];
+            String desc = methodDesc(retType, pTypes);
+            if (emitted.add(mName + desc)) {
+                boolean overloaded = methodNameCounts.getOrDefault(mName, 1) > 1;
+                String overloadSuffix = overloaded ? overloadVarSuffix(mName, pTypes) : null;
+                recordVarFields(varFields, prefix, mName, overloadSuffix);
+                cw.emitMethod(implNsName, prefix, mName, overloadSuffix, isStatic, loadImplNs, retType, pTypes);
             }
         }
 
         // Implemented interface methods
-        for (Class<?> iface : ifaces) {
-            for (Method m : iface.getMethods()) {
-                if (Modifier.isStatic(m.getModifiers())) continue;
-                String desc = methodDesc(m.getReturnType(), m.getParameterTypes());
-                if (emitted.add(m.getName() + desc)) {
-                    cw.emitMethod(implNsName, prefix, m.getName(), false, loadImplNs, m.getReturnType(), m.getParameterTypes());
-                }
+        for (Method m : ifaceMethods) {
+            String mName = m.getName();
+            Class<?>[] pTypes = m.getParameterTypes();
+            String desc = methodDesc(m.getReturnType(), pTypes);
+            if (emitted.add(mName + desc)) {
+                boolean overloaded = methodNameCounts.getOrDefault(mName, 1) > 1;
+                String overloadSuffix = overloaded ? overloadVarSuffix(mName, pTypes) : null;
+                recordVarFields(varFields, prefix, mName, overloadSuffix);
+                cw.emitMethod(implNsName, prefix, mName, overloadSuffix, false, loadImplNs, m.getReturnType(), pTypes);
             }
         }
 
         // Overridable superclass methods (abstract -> dispatch directly; concrete -> dispatch if var exists else super)
-        for (Method m : collectOverridableSuperMethods(superClass)) {
-            String desc = methodDesc(m.getReturnType(), m.getParameterTypes());
-            if (!emitted.add(m.getName() + desc)) continue;
+        for (Method m : superMethods) {
+            String mName = m.getName();
+            Class<?>[] pTypes = m.getParameterTypes();
+            String desc = methodDesc(m.getReturnType(), pTypes);
+            if (!emitted.add(mName + desc)) continue;
+            boolean overloaded = methodNameCounts.getOrDefault(mName, 1) > 1;
+            String overloadSuffix = overloaded ? overloadVarSuffix(mName, pTypes) : null;
+            recordVarFields(varFields, prefix, mName, overloadSuffix);
             if (Modifier.isAbstract(m.getModifiers())) {
-                cw.emitMethod(implNsName, prefix, m.getName(), false, loadImplNs, m.getReturnType(), m.getParameterTypes());
+                cw.emitMethod(implNsName, prefix, mName, overloadSuffix, false, loadImplNs, m.getReturnType(), pTypes);
             } else {
-                cw.emitSuperFallbackMethod(implNsName, prefix, m.getName(), loadImplNs,
-                        superInternal, m.getReturnType(), m.getParameterTypes());
+                cw.emitSuperFallbackMethod(implNsName, prefix, mName, overloadSuffix, loadImplNs,
+                        superInternal, m.getReturnType(), pTypes);
             }
         }
 
         // :main true -> public static void main(String[] args)
         if (genMain && emitted.add("main([Ljava/lang/String;)V")) {
+            recordVarFields(varFields, prefix, "main", null);
             cw.emitMainMethod(implNsName, prefix + "main");
+        }
+
+        if (loadImplNs || !varFields.isEmpty()) {
+            cw.emitVarFieldsAndClinit(implNsName, loadImplNs, varFields);
         }
 
         byte[] bytes = cw.toByteArray();
@@ -455,6 +504,52 @@ public final class GenClass {
         String simple = dot >= 0 ? binaryName.substring(dot + 1) : binaryName;
         curNs.importClass(Symbol.intern(simple), cls);
         return cls;
+    }
+
+    public static Object validateGenerateClassOptions(Object optsObj) {
+        if (optsObj instanceof Map<?, ?> m) {
+            Object methodsObj = m.get(Keyword.intern("methods"));
+            if (methodsObj != null) {
+                for (ISeq s = RT.seq(methodsObj); s != null; s = s.next()) {
+                    if (s.first() instanceof PersistentVector spec && spec.count() > 0) {
+                        String mName = String.valueOf(spec.nth(0));
+                        if (mName.contains("-")) {
+                            throw new IllegalArgumentException("Not a valid method name: " + mName);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String overloadVarSuffix(String mName, Class<?>[] pTypes) {
+        if (pTypes.length == 0) return mName;
+        StringBuilder sb = new StringBuilder(mName);
+        for (Class<?> pt : pTypes) {
+            sb.append('-').append(simpleOverloadTypeName(pt));
+        }
+        return sb.toString();
+    }
+
+    private static String simpleOverloadTypeName(Class<?> c) {
+        if (c.isArray()) return simpleOverloadTypeName(c.getComponentType()) + "<>";
+        if (c.isPrimitive()) return c.getName();
+        String n = c.getName();
+        int dot = n.lastIndexOf('.');
+        return dot >= 0 ? n.substring(dot + 1) : n;
+    }
+
+    private static void recordVarFields(Map<String, String> varFields, String prefix, String mName, String overloadSuffix) {
+        varFields.put(Compiler.munge(mName) + "__var", prefix + mName);
+        if (overloadSuffix != null && !overloadSuffix.equals(mName)) {
+            varFields.put(Compiler.munge(overloadSuffix) + "__var", prefix + overloadSuffix);
+        }
+    }
+
+    public static Var internGenClassVar(String nsName, String varName) {
+        RT.ensureInit();
+        return Namespace.findOrCreate(nsName).intern(Symbol.intern(varName));
     }
 
     private static Field findAccessibleField(Class<?> cls, String name) {
@@ -585,8 +680,24 @@ public final class GenClass {
         ((Fn) v.deref()).applyTo(callArgs);
     }
 
+    public static Var findImplVar2(String nsName, String overloadFnName, String fallbackFnName, boolean loadImplNs) {
+        if (overloadFnName != null) {
+            Var v = findImplVar(nsName, overloadFnName, loadImplNs);
+            if (v != null) return v;
+        }
+        return findImplVar(nsName, fallbackFnName, loadImplNs);
+    }
+
     public static Object dispatchInstance(String nsName, String fnName, boolean loadImplNs, Object self, Object[] args) {
         Var v = resolveImplVar(nsName, fnName, loadImplNs);
+        return invokeVarInstance(v, self, args);
+    }
+
+    public static Object dispatchInstance2(String nsName, String overloadFnName, String fallbackFnName, boolean loadImplNs, Object self, Object[] args) {
+        Var v = findImplVar2(nsName, overloadFnName, fallbackFnName, loadImplNs);
+        if (v == null) {
+            throw new UnsupportedOperationException("gen-class function not defined: " + nsName + "/" + (overloadFnName != null ? overloadFnName : fallbackFnName));
+        }
         return invokeVarInstance(v, self, args);
     }
 
@@ -599,6 +710,14 @@ public final class GenClass {
 
     public static Object dispatchStatic(String nsName, String fnName, boolean loadImplNs, Object[] args) {
         Var v = resolveImplVar(nsName, fnName, loadImplNs);
+        return ((Fn) v.deref()).applyTo(boxArgs(args));
+    }
+
+    public static Object dispatchStatic2(String nsName, String overloadFnName, String fallbackFnName, boolean loadImplNs, Object[] args) {
+        Var v = findImplVar2(nsName, overloadFnName, fallbackFnName, loadImplNs);
+        if (v == null) {
+            throw new UnsupportedOperationException("gen-class function not defined: " + nsName + "/" + (overloadFnName != null ? overloadFnName : fallbackFnName));
+        }
         return ((Fn) v.deref()).applyTo(boxArgs(args));
     }
 
@@ -1082,39 +1201,65 @@ public final class GenClass {
             addMethod(0x0001, exposedName, methodDesc(retType, pTypes), Math.max(4, maxLocals + 2), maxLocals, code.toByteArray());
         }
 
-        void emitMethod(String implNsName, String prefix, String mName, boolean isStatic, boolean loadImplNs,
+        void emitMethod(String implNsName, String prefix, String mName, String overloadSuffix, boolean isStatic, boolean loadImplNs,
                         Class<?> retType, Class<?>[] pTypes) {
             ByteArrayOutputStream code = new ByteArrayOutputStream();
             emitLdc(code, cpString(implNsName));
-            emitLdc(code, cpString(prefix + mName));
-            code.write(loadImplNs ? 0x04 : 0x03);
-            if (!isStatic) {
-                code.write(0x2a); // aload_0
-                emitPackArgs(code, pTypes, 1);
-                int disp = cpMethodref("cljl/GenClass", "dispatchInstance",
-                        "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
-                code.write(0xb8); code.write(disp >> 8); code.write(disp);
+            if (overloadSuffix != null && !overloadSuffix.equals(mName)) {
+                emitLdc(code, cpString(prefix + overloadSuffix));
+                emitLdc(code, cpString(prefix + mName));
+                code.write(loadImplNs ? 0x04 : 0x03);
+                if (!isStatic) {
+                    code.write(0x2a); // aload_0
+                    emitPackArgs(code, pTypes, 1);
+                    int disp = cpMethodref("cljl/GenClass", "dispatchInstance2",
+                            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
+                    code.write(0xb8); code.write(disp >> 8); code.write(disp);
+                } else {
+                    emitPackArgs(code, pTypes, 0);
+                    int disp = cpMethodref("cljl/GenClass", "dispatchStatic2",
+                            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z[Ljava/lang/Object;)Ljava/lang/Object;");
+                    code.write(0xb8); code.write(disp >> 8); code.write(disp);
+                }
             } else {
-                emitPackArgs(code, pTypes, 0);
-                int disp = cpMethodref("cljl/GenClass", "dispatchStatic",
-                        "(Ljava/lang/String;Ljava/lang/String;Z[Ljava/lang/Object;)Ljava/lang/Object;");
-                code.write(0xb8); code.write(disp >> 8); code.write(disp);
+                emitLdc(code, cpString(prefix + mName));
+                code.write(loadImplNs ? 0x04 : 0x03);
+                if (!isStatic) {
+                    code.write(0x2a); // aload_0
+                    emitPackArgs(code, pTypes, 1);
+                    int disp = cpMethodref("cljl/GenClass", "dispatchInstance",
+                            "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
+                    code.write(0xb8); code.write(disp >> 8); code.write(disp);
+                } else {
+                    emitPackArgs(code, pTypes, 0);
+                    int disp = cpMethodref("cljl/GenClass", "dispatchStatic",
+                            "(Ljava/lang/String;Ljava/lang/String;Z[Ljava/lang/Object;)Ljava/lang/Object;");
+                    code.write(0xb8); code.write(disp >> 8); code.write(disp);
+                }
             }
             emitUnboxAndReturn(code, retType);
             int maxLocals = isStatic ? 0 : 1;
             for (Class<?> pt : pTypes) maxLocals += (pt == long.class || pt == double.class) ? 2 : 1;
             int flags = isStatic ? 0x0009 : 0x0001;
-            addMethod(flags, mName, methodDesc(retType, pTypes), 12, maxLocals + 2, code.toByteArray());
+            addMethod(flags, mName, methodDesc(retType, pTypes), 14, maxLocals + 2, code.toByteArray());
         }
 
-        void emitSuperFallbackMethod(String implNsName, String prefix, String mName, boolean loadImplNs,
+        void emitSuperFallbackMethod(String implNsName, String prefix, String mName, String overloadSuffix, boolean loadImplNs,
                                      String superInternal, Class<?> retType, Class<?>[] pTypes) {
             ByteArrayOutputStream code = new ByteArrayOutputStream();
             emitLdc(code, cpString(implNsName));
-            emitLdc(code, cpString(prefix + mName));
-            code.write(loadImplNs ? 0x04 : 0x03);
-            int findRef = cpMethodref("cljl/GenClass", "findImplVar", "(Ljava/lang/String;Ljava/lang/String;Z)Lcljl/Var;");
-            code.write(0xb8); code.write(findRef >> 8); code.write(findRef);
+            if (overloadSuffix != null && !overloadSuffix.equals(mName)) {
+                emitLdc(code, cpString(prefix + overloadSuffix));
+                emitLdc(code, cpString(prefix + mName));
+                code.write(loadImplNs ? 0x04 : 0x03);
+                int findRef = cpMethodref("cljl/GenClass", "findImplVar2", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Lcljl/Var;");
+                code.write(0xb8); code.write(findRef >> 8); code.write(findRef);
+            } else {
+                emitLdc(code, cpString(prefix + mName));
+                code.write(loadImplNs ? 0x04 : 0x03);
+                int findRef = cpMethodref("cljl/GenClass", "findImplVar", "(Ljava/lang/String;Ljava/lang/String;Z)Lcljl/Var;");
+                code.write(0xb8); code.write(findRef >> 8); code.write(findRef);
+            }
             code.write(0x59); // dup -> [Var, Var]
 
             ByteArrayOutputStream foundBranch = new ByteArrayOutputStream();
@@ -1142,7 +1287,29 @@ public final class GenClass {
 
             int maxLocals = 1;
             for (Class<?> pt : pTypes) maxLocals += (pt == long.class || pt == double.class) ? 2 : 1;
-            addMethod(0x0001, mName, methodDesc(retType, pTypes), Math.max(12, maxLocals + 6), maxLocals + 2, code.toByteArray());
+            addMethod(0x0001, mName, methodDesc(retType, pTypes), Math.max(14, maxLocals + 6), maxLocals + 2, code.toByteArray());
+        }
+
+        void emitVarFieldsAndClinit(String implNsName, boolean loadImplNs, Map<String, String> varFields) {
+            ByteArrayOutputStream code = new ByteArrayOutputStream();
+            if (loadImplNs) {
+                emitLdc(code, cpString(implNsName));
+                int m = cpMethodref("cljl/GenClass", "ensureImplNsLoaded", "(Ljava/lang/String;)V");
+                code.write(0xb8); code.write(m >> 8); code.write(m);
+            }
+            int internRef = cpMethodref("cljl/GenClass", "internGenClassVar", "(Ljava/lang/String;Ljava/lang/String;)Lcljl/Var;");
+            for (Map.Entry<String, String> e : varFields.entrySet()) {
+                String fieldName = e.getKey();
+                String varName = e.getValue();
+                addField(0x001a, fieldName, "Lcljl/Var;"); // PRIVATE | STATIC | FINAL
+                emitLdc(code, cpString(implNsName));
+                emitLdc(code, cpString(varName));
+                code.write(0xb8); code.write(internRef >> 8); code.write(internRef);
+                int fref = cpFieldref(thisInternal, fieldName, "Lcljl/Var;");
+                code.write(0xb3); code.write(fref >> 8); code.write(fref); // putstatic
+            }
+            code.write(0xb1); // return
+            addMethod(0x0008, "<clinit>", "()V", 4, 0, code.toByteArray());
         }
 
         void emitMainMethod(String implNsName, String mainFnName) {
