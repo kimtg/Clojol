@@ -413,9 +413,6 @@ public final class Main {
                     if (buf.isEmpty() && trimmed.isEmpty()) {
                         continue;
                     }
-                    if (interactive && !trimmed.isEmpty()) {
-                        appendReplHistory(historyPath, line);
-                    }
 
                     buf.append(line).append('\n');
                     if (isBalanced(buf)) {
@@ -467,13 +464,6 @@ public final class Main {
         } catch (Throwable ignored) {
             return () -> {};
         }
-    }
-
-    private static void appendReplHistory(Path historyPath, String line) {
-        try {
-            Files.writeString(historyPath, line + "\n", StandardCharsets.UTF_8,
-                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
-        } catch (IOException ignored) {}
     }
 
     /**

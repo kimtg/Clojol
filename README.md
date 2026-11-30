@@ -103,7 +103,7 @@ chmod +x cljl.sh
 ./cljl.sh
 ```
 
-Supports multi-line balanced forms, thread-local `*1`, `*2`, `*3`, `*e`, `*ns*`, SIGINT handling, command history, symbol completion, and EOF.
+Supports multi-line balanced forms, thread-local `*1`, `*2`, `*3`, `*e`, `*ns*`, SIGINT handling, symbol completion, and EOF.
 
 ### Evaluate an Expression
 
