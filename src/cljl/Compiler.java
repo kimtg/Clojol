@@ -316,13 +316,41 @@ public final class Compiler {
             reader.consumeForms(new java.util.function.Consumer<Object>() {
                 @Override
                 public void accept(Object form) {
-                    last[0] = eval(form);
+                    try {
+                        last[0] = eval(form);
+                    } catch (clojure.lang.Compiler.CompilerException ce) {
+                        throw ce;
+                    } catch (Throwable t) {
+                        int errLine = 0;
+                        int errCol = 0;
+                        if (form instanceof IMeta im && im.meta() != null) {
+                            Object ln = im.meta().valAt(LINE_KW);
+                            Object cn = im.meta().valAt(COLUMN_KW);
+                            if (ln instanceof Number n) errLine = n.intValue();
+                            if (cn instanceof Number n) errCol = n.intValue();
+                        }
+                        if (errLine <= 0) {
+                            Integer cl = CURRENT_LINE.get();
+                            if (cl != null) errLine = cl;
+                        }
+                        if (errCol <= 0) {
+                            Integer cc = CURRENT_COL.get();
+                            if (cc != null) errCol = cc;
+                        }
+                        throw new clojure.lang.Compiler.CompilerException(
+                                fname, errLine, errCol, Keyword.intern("compile-syntax-check"), t);
+                    }
                 }
             });
             return last[0];
         } finally {
             Var.popThreadBindings();
         }
+    }
+
+    static int currentLine() {
+        Integer ln = CURRENT_LINE.get();
+        return ln != null ? ln.intValue() : 0;
     }
 
     private static final ThreadLocal<Integer> CURRENT_LINE = new ThreadLocal<>();
@@ -720,6 +748,8 @@ public final class Compiler {
         final List<Symbol> slotTags = new ArrayList<>();
         final Set<Integer> staticDoubleSlots = new HashSet<>();
         final Deque<int[]> recurTargets = new ArrayDeque<>();
+        final Deque<Symbol[]> recurTargetSyms = new ArrayDeque<>();
+        final Deque<Class<?>[]> recurTargetPrimTypes = new ArrayDeque<>();
         int maxSlots = 0;
         int selfSlot = -1;
         boolean fnRecurUsed = false;
@@ -1114,6 +1144,9 @@ public final class Compiler {
                         return compileTry(args, scope);
                     }
                     case "throw" -> {
+                        if (RT.count(args) != 1) {
+                            throw new IllegalArgumentException("throw requires exactly 1 argument" + locSuffix());
+                        }
                         Node expr = compile(RT.first(args), scope, false);
                         return new ThrowNode(expr);
                     }
@@ -1176,7 +1209,10 @@ public final class Compiler {
                         if (paramTags != null && !paramTagsArityMatches(paramTags, argNodes.length)) {
                             throw new IllegalArgumentException("Wrong number of args passed to " + cls.getName() + "/" + sym.name + ", expected " + paramTags.length + ", received " + argNodes.length + locSuffix());
                         }
-                        if (paramTags == null) checkStaticMethodReflection(cls, sym.name, args, argNodes, scope);
+                        if (paramTags == null) {
+                            checkStaticMethodReflection(cls, sym.name, args, argNodes, scope);
+                            paramTags = inferUniqueStaticParamTags(cls, sym.name, args, argNodes, scope);
+                        }
                         return createStaticMethodNode(cls, sym.name, argNodes, paramTags);
                     }
                 }
@@ -1235,6 +1271,7 @@ public final class Compiler {
         for (ISeq s = args; s != null; s = s.next()) {
             Object af = s.first();
             Node compiled = compile(af, scope, false);
+            checkPrimitiveTypeHint(af, compiled, scope);
             if (af instanceof ISeq && af instanceof IMeta im && im.meta() != null) {
                 Object tag = im.meta().valAt(TAG_KW);
                 if (tag instanceof Symbol ts && ts.ns == null) {
@@ -1309,7 +1346,8 @@ public final class Compiler {
             if (k instanceof Keyword kw) {
                 String kn = kw.getName();
                 if (kw.getNamespace() == null && ("line".equals(kn) || "column".equals(kn) || "file".equals(kn)
-                        || "ns".equals(kn) || "name".equals(kn) || "doc".equals(kn) || "tag".equals(kn))) {
+                        || "ns".equals(kn) || "name".equals(kn) || "doc".equals(kn)
+                        || ("tag".equals(kn) && !(me.val instanceof ISeq)))) {
                     continue;
                 }
             }
@@ -1519,6 +1557,8 @@ public final class Compiler {
             int pairCount = rawBindings.count() / 2;
             int[] slots = new int[pairCount];
             Node[] inits = new Node[pairCount];
+            Symbol[] boundSyms = new Symbol[pairCount];
+            Class<?>[] boundPrims = new Class<?>[pairCount];
             List<Object> destructurePairs = new ArrayList<>();
 
             for (int i = 0; i < pairCount; i++) {
@@ -1527,6 +1567,11 @@ public final class Compiler {
                 Node init = compile(initForm, scope, false);
                 if (pat instanceof Symbol sym) {
                     slots[i] = scope.allocateSlot(sym);
+                    boundSyms[i] = sym;
+                    Class<?> ic = resolveTargetHintClass(initForm, init, scope);
+                    if (ic == long.class || ic == double.class) {
+                        boundPrims[i] = ic;
+                    }
                 } else {
                     Symbol tempSym = gensym("loop__");
                     slots[i] = scope.allocateSlot(tempSym);
@@ -1537,6 +1582,8 @@ public final class Compiler {
             }
 
             scope.recurTargets.push(slots);
+            scope.recurTargetSyms.push(boundSyms);
+            scope.recurTargetPrimTypes.push(boundPrims);
             Node body;
             try {
                 if (!destructurePairs.isEmpty()) {
@@ -1548,6 +1595,8 @@ public final class Compiler {
                 }
             } finally {
                 scope.recurTargets.pop();
+                scope.recurTargetSyms.pop();
+                scope.recurTargetPrimTypes.pop();
             }
 
             Node loopNode = new LoopNode(slots, inits, body);
@@ -1572,6 +1621,30 @@ public final class Compiler {
         if (exprs.length != targetSlots.length) {
             throw new IllegalArgumentException(
                     "Mismatched argument count to recur, expected: " + targetSlots.length + " args, got: " + exprs.length + locSuffix());
+        }
+        if (!scope.recurTargetPrimTypes.isEmpty() && scope.recurTargets.size() > 1) {
+            Symbol[] bSyms = scope.recurTargetSyms.peek();
+            Class<?>[] bPrims = scope.recurTargetPrimTypes.peek();
+            if (bSyms != null && bPrims != null && bPrims.length == exprs.length) {
+                ISeq ait = args;
+                for (int i = 0; i < exprs.length; i++) {
+                    Object af = ait != null ? ait.first() : null;
+                    if (ait != null) ait = ait.next();
+                    Class<?> expected = bPrims[i];
+                    if (expected != null && bSyms[i] != null) {
+                        Class<?> actual = resolveTargetHintClass(af, exprs[i], scope);
+                        boolean matches = (actual == expected)
+                                || (expected == long.class && (actual == Long.class || actual == int.class || actual == Integer.class))
+                                || (expected == double.class && (actual == Double.class || actual == float.class || actual == Float.class));
+                        if (!matches && actual != null) {
+                            warnToErr("recur arg for primitive local: " + bSyms[i].name
+                                    + " is not matching primitive, had: " + actual.getName()
+                                    + ", needed: " + expected.getName()
+                                    + "\nAuto-boxing loop arg: " + bSyms[i].name);
+                        }
+                    }
+                }
+            }
         }
         if (scope.recurTargets.size() == 1) {
             scope.fnRecurUsed = true;
@@ -2229,6 +2302,7 @@ public final class Compiler {
             }
         }
         Node compiled = compile(argForm, scope, false);
+        checkPrimitiveTypeHint(argForm, compiled, scope);
         if (argForm instanceof ISeq && argForm instanceof IMeta im && im.meta() != null) {
             Object tag = im.meta().valAt(TAG_KW);
             if (tag instanceof Symbol ts && ts.ns == null) {
@@ -2311,7 +2385,10 @@ public final class Compiler {
                     if (isField && argNodes.length == 0) {
                         return new StaticFieldNode(cls, memberName);
                     }
-                    if (paramTags == null) checkStaticMethodReflection(cls, memberName, argForms, argNodes, scope);
+                    if (paramTags == null) {
+                        checkStaticMethodReflection(cls, memberName, argForms, argNodes, scope);
+                        paramTags = inferUniqueStaticParamTags(cls, memberName, argForms, argNodes, scope);
+                    }
                     return createStaticMethodNode(cls, memberName, argNodes, paramTags);
                 }
             }
@@ -2320,6 +2397,9 @@ public final class Compiler {
         Node targetNode = compile(targetForm, scope, false);
         Class<?> hintedTarget = resolveTargetHintClass(targetForm, targetNode, scope);
         Node[] argNodes = compileJavaCallArgs(hintedTarget, memberName, false, false, argForms, scope);
+        if (paramTags == null && hintedTarget != null && !isField && argNodes.length > 0) {
+            checkAmbiguousFnMethodCall(hintedTarget, memberName, argForms, argNodes, scope);
+        }
         if (paramTags == null && RT.truthy(RT.WARN_ON_REFLECTION.get())) {
             boolean isZeroArgMember = argNodes.length == 0 && !(memberPart instanceof ISeq);
             if (isField || isZeroArgMember) {
@@ -2341,6 +2421,50 @@ public final class Compiler {
             return new InstanceFieldNode(targetNode, memberName);
         }
         return new InstanceMethodNode(targetNode, memberName, argNodes, null, paramTags);
+    }
+
+    private static void checkAmbiguousFnMethodCall(Class<?> cls, String name, ISeq argForms, Node[] argNodes, Scope scope) {
+        boolean hasUnhintedFn = false;
+        ISeq it = argForms;
+        for (int i = 0; i < argNodes.length; i++) {
+            Object af = it != null ? it.first() : null;
+            if (it != null) it = it.next();
+            boolean isFnExpr = (argNodes[i] instanceof FnNode)
+                    || (argNodes[i] instanceof ConstNode cn && cn.val instanceof Fn);
+            if (isFnExpr && !(af instanceof IMeta im && im.meta() != null && im.meta().valAt(TAG_KW) != null)) {
+                hasUnhintedFn = true;
+                break;
+            }
+        }
+        if (!hasUnhintedFn) return;
+        int arity = argNodes.length;
+        Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
+        List<Class<?>[]> matchingSigs = new ArrayList<>();
+        for (java.lang.reflect.Method m : cls.getMethods()) {
+            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) || !m.getName().equals(name)) continue;
+            if (m.getParameterCount() != arity) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            boolean ok = true;
+            for (int i = 0; i < arity; i++) {
+                if (argTypes[i] != null && !isParamCompatible(pts[i], argTypes[i])) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                boolean dup = false;
+                for (Class<?>[] prev : matchingSigs) {
+                    if (Arrays.equals(prev, pts)) { dup = true; break; }
+                }
+                if (!dup) matchingSigs.add(pts);
+            }
+        }
+        if (matchingSigs.size() > 1) {
+            throw new clojure.lang.Compiler.CompilerException(
+                    currentSourceFile(),
+                    currentLine(),
+                    new IllegalArgumentException("More than one matching method found: " + name));
+        }
     }
 
     private static Class<?>[] resolveArgHintClasses(ISeq argForms, Node[] argNodes, Scope scope) {
@@ -2379,6 +2503,20 @@ public final class Compiler {
         return false;
     }
 
+    private static boolean isExactParamMatch(Class<?> param, Class<?> arg) {
+        if (arg == null) return false;
+        if (param == arg) return true;
+        if (param == long.class && arg == Long.class) return true;
+        if (param == int.class && arg == Integer.class) return true;
+        if (param == double.class && arg == Double.class) return true;
+        if (param == float.class && arg == Float.class) return true;
+        if (param == boolean.class && arg == Boolean.class) return true;
+        if (param == char.class && arg == Character.class) return true;
+        if (param == short.class && arg == Short.class) return true;
+        if (param == byte.class && arg == Byte.class) return true;
+        return false;
+    }
+
     private static boolean hasPublicInstanceField(Class<?> cls, String name) {
         try {
             java.lang.reflect.Field f = cls.getField(name);
@@ -2414,19 +2552,24 @@ public final class Compiler {
         Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
         if (arity == 0 && candidates.size() == 1) return;
         int matched = 0;
+        int exactMatched = 0;
         for (java.lang.reflect.Method m : candidates) {
             Class<?>[] pts = m.getParameterTypes();
             boolean ok = true;
+            boolean exact = true;
             for (int i = 0; i < arity; i++) {
                 if (argTypes[i] == null) {
+                    exact = false;
                     if (candidates.size() > 1) { ok = false; break; }
-                } else if (!isParamCompatible(pts[i], argTypes[i])) {
-                    ok = false; break;
+                } else {
+                    if (!isParamCompatible(pts[i], argTypes[i])) { ok = false; exact = false; break; }
+                    if (!isExactParamMatch(pts[i], argTypes[i])) exact = false;
                 }
             }
             if (ok) matched++;
+            if (exact) exactMatched++;
         }
-        if (matched == 1) return;
+        if (matched == 1 || exactMatched == 1) return;
         // Deduplicate bridge/covariant return overrides with identical parameter types
         if (matched > 1) {
             Set<List<Class<?>>> sigs = new HashSet<>();
@@ -2459,19 +2602,24 @@ public final class Compiler {
         Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
         if (arity == 0 && candidates.size() == 1) return;
         int matched = 0;
+        int exactMatched = 0;
         for (java.lang.reflect.Method m : candidates) {
             Class<?>[] pts = m.getParameterTypes();
             boolean ok = true;
+            boolean exact = true;
             for (int i = 0; i < arity; i++) {
                 if (argTypes[i] == null) {
+                    exact = false;
                     if (candidates.size() > 1) { ok = false; break; }
-                } else if (!isParamCompatible(pts[i], argTypes[i])) {
-                    ok = false; break;
+                } else {
+                    if (!isParamCompatible(pts[i], argTypes[i])) { ok = false; exact = false; break; }
+                    if (!isExactParamMatch(pts[i], argTypes[i])) exact = false;
                 }
             }
             if (ok) matched++;
+            if (exact) exactMatched++;
         }
-        if (matched == 1) return;
+        if (matched == 1 || exactMatched == 1) return;
         warnReflection("call to static method " + name + " on " + cls.getName()
                 + " can't be resolved (argument types: " + formatArgTypes(argTypes) + ").");
     }
@@ -2490,48 +2638,155 @@ public final class Compiler {
         if (arity == 0 && candidates.size() == 1) return;
         Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
         int matched = 0;
+        int exactMatched = 0;
         for (java.lang.reflect.Constructor<?> c : candidates) {
             Class<?>[] pts = c.getParameterTypes();
             boolean ok = true;
+            boolean exact = true;
             for (int i = 0; i < arity; i++) {
                 if (argTypes[i] == null) {
+                    exact = false;
                     if (candidates.size() > 1) { ok = false; break; }
-                } else if (!isParamCompatible(pts[i], argTypes[i])) {
-                    ok = false; break;
+                } else {
+                    if (!isParamCompatible(pts[i], argTypes[i])) { ok = false; exact = false; break; }
+                    if (!isExactParamMatch(pts[i], argTypes[i])) exact = false;
                 }
             }
             if (ok) matched++;
+            if (exact) exactMatched++;
         }
-        if (matched != 1) {
+        if (matched != 1 && exactMatched != 1) {
             warnReflection("call to " + cls.getName() + " ctor can't be resolved.");
+        }
+    }
+
+    private static final Keyword ARGLISTS_KW = Keyword.intern("arglists");
+
+    private static Class<?> resolveTagObject(Object tag) {
+        if (tag == null) return null;
+        if (tag instanceof Class<?> c) return c;
+        String tn = (tag instanceof Symbol ts) ? ts.toString() : (tag instanceof String s ? s : null);
+        if (tn == null) return null;
+        return switch (tn) {
+            case "long" -> long.class;
+            case "double" -> double.class;
+            case "int" -> int.class;
+            case "boolean" -> boolean.class;
+            case "byte" -> byte.class;
+            case "short" -> short.class;
+            case "char" -> char.class;
+            case "float" -> float.class;
+            case "void" -> void.class;
+            default -> Interop.resolveClass(RT.currentNS(), tn);
+        };
+    }
+
+    private static Class<?> inferCallReturnClass(Object form, Node node, Scope scope) {
+        Var targetVar = null;
+        int argc = -1;
+        if (form instanceof ISeq seq && seq.seq() != null && seq.first() instanceof Symbol fnSym) {
+            if (scope == null || scope.resolveLocal(fnSym) == -1) {
+                targetVar = lookupVar(RT.currentNS(), fnSym, false);
+                argc = RT.count(seq.next());
+            }
+        }
+        if (targetVar != null && targetVar.meta() != null) {
+            Object arglistsObj = targetVar.meta().valAt(ARGLISTS_KW);
+            boolean anyArglistTag = false;
+            if (arglistsObj != null) {
+                PersistentVector variadicMatch = null;
+                for (ISeq al = RT.seq(arglistsObj); al != null; al = al.next()) {
+                    if (al.first() instanceof PersistentVector av) {
+                        if (av.meta() != null && av.meta().valAt(TAG_KW) != null) anyArglistTag = true;
+                        boolean isVar = false;
+                        int fixedCount = av.count();
+                        for (int i = 0; i < av.count(); i++) {
+                            if (av.nth(i) instanceof Symbol s && s.ns == null && "&".equals(s.name)) {
+                                isVar = true;
+                                fixedCount = i;
+                                break;
+                            }
+                        }
+                        if (!isVar && fixedCount == argc) {
+                            if (av.meta() != null) {
+                                Class<?> tc = resolveTagObject(av.meta().valAt(TAG_KW));
+                                if (tc != null) return tc;
+                            }
+                            if (anyArglistTag) return null;
+                            break;
+                        } else if (isVar && argc >= fixedCount) {
+                            variadicMatch = av;
+                        }
+                    }
+                }
+                if (variadicMatch != null && variadicMatch.meta() != null) {
+                    Class<?> tc = resolveTagObject(variadicMatch.meta().valAt(TAG_KW));
+                    if (tc != null) return tc;
+                }
+            }
+            if (!anyArglistTag) {
+                Class<?> vc = resolveTagObject(targetVar.meta().valAt(TAG_KW));
+                if (vc != null) return vc;
+            }
+        }
+        if (node instanceof StaticMethodNode smn) {
+            Class<?> foundRet = null;
+            for (java.lang.reflect.Method m : smn.clazz.getMethods()) {
+                if (java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                        && m.getName().equals(smn.methodName)
+                        && m.getParameterCount() == smn.args.length) {
+                    if (foundRet == null) foundRet = m.getReturnType();
+                    else if (foundRet != m.getReturnType()) { foundRet = null; break; }
+                }
+            }
+            if (foundRet != null) return foundRet;
+        }
+        return null;
+    }
+
+    private static void checkPrimitiveTypeHint(Object form, Node compiled, Scope scope) {
+        if (!(form instanceof IMeta im) || im.meta() == null) return;
+        Object tag = im.meta().valAt(TAG_KW);
+        Class<?> hintCls = resolveTagObject(tag);
+        if (hintCls == null || !hintCls.isPrimitive()) return;
+        Class<?> actualCls = inferCallReturnClass(form, compiled, scope);
+        if (actualCls != null && actualCls.isPrimitive() && actualCls != hintCls) {
+            throw new clojure.lang.Compiler.CompilerException(
+                    currentSourceFile(),
+                    currentLine(),
+                    new IllegalArgumentException("Cannot coerce " + actualCls.getName() + " to " + hintCls.getName()));
         }
     }
 
     private static Class<?> resolveTargetHintClass(Object targetForm, Node targetNode, Scope scope) {
         if (targetForm instanceof IMeta im && im.meta() != null) {
-            Object tag = im.meta().valAt(TAG_KW);
-            if (tag instanceof Symbol ts) {
-                Class<?> c = Interop.resolveClass(RT.currentNS(), ts.toString());
-                if (c != null) return c;
-            } else if (tag instanceof String s) {
-                Class<?> c = Interop.resolveClass(RT.currentNS(), s);
-                if (c != null) return c;
-            } else if (tag instanceof Class<?> c) {
-                return c;
-            }
+            Class<?> tc = resolveTagObject(im.meta().valAt(TAG_KW));
+            if (tc != null) return tc;
         }
         if (targetNode instanceof LocalNode ln && scope != null && ln.slot >= 0 && ln.slot < scope.slotTags.size()) {
             Symbol tagSym = scope.slotTags.get(ln.slot);
             if (tagSym != null) {
-                return Interop.resolveClass(RT.currentNS(), tagSym.toString());
+                Class<?> tc = resolveTagObject(tagSym);
+                if (tc != null) return tc;
             }
         }
+        if (targetNode instanceof VarRefNode vn && vn.var.meta() != null) {
+            Class<?> vc = resolveTagObject(vn.var.meta().valAt(TAG_KW));
+            if (vc != null) return vc;
+        }
+        if (targetNode instanceof LongCastNode) return long.class;
+        if (targetNode instanceof DoubleCastNode) return double.class;
         if (targetNode instanceof ConstNode cn && cn.val != null) {
             return cn.val.getClass();
         }
         if (targetNode instanceof NewNode nn) {
             return nn.clazz;
         }
+        if (targetNode instanceof FnNode) {
+            return Fn.class;
+        }
+        Class<?> callRet = inferCallReturnClass(targetForm, targetNode, scope);
+        if (callRet != null) return callRet;
         return null;
     }
 
@@ -2628,6 +2883,36 @@ public final class Compiler {
         return null;
     }
 
+    private static Class<?>[] inferUniqueStaticParamTags(Class<?> cls, String name, ISeq argForms, Node[] argNodes, Scope scope) {
+        if (argNodes.length == 0) return null;
+        boolean hasExplicitArgHint = false;
+        for (ISeq s = argForms; s != null; s = s.next()) {
+            Object af = s.first();
+            if (af instanceof IMeta im && im.meta() != null && im.meta().valAt(TAG_KW) != null) {
+                hasExplicitArgHint = true;
+                break;
+            }
+        }
+        if (!hasExplicitArgHint) return null;
+        Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
+        java.lang.reflect.Method matched = null;
+        int matchCount = 0;
+        for (java.lang.reflect.Method m : cls.getMethods()) {
+            if (!java.lang.reflect.Modifier.isStatic(m.getModifiers()) || !m.getName().equals(name)) continue;
+            if (m.getParameterCount() != argNodes.length) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            boolean ok = true;
+            for (int i = 0; i < argNodes.length; i++) {
+                if (argTypes[i] != null && !isParamCompatible(pts[i], argTypes[i])) { ok = false; break; }
+            }
+            if (ok) {
+                matched = m;
+                matchCount++;
+            }
+        }
+        return matchCount == 1 ? matched.getParameterTypes() : null;
+    }
+
     private static Node compileSetBang(ISeq args, Scope scope) {
         Object target = args.first();
         Node valNode = compile(RT.second(args), scope, false);
@@ -2655,7 +2940,16 @@ public final class Compiler {
                     }
                 }
                 Node objNode = compile(objForm, scope, false);
-                return new SetFieldNode(objNode, fieldName, valNode);
+                Integer prevLn = CURRENT_LINE.get();
+                if (target instanceof IMeta im && im.meta() != null && im.meta().valAt(LINE_KW) instanceof Number ln) {
+                    CURRENT_LINE.set(ln.intValue());
+                }
+                try {
+                    return new SetFieldNode(objNode, fieldName, valNode);
+                } finally {
+                    if (prevLn == null) CURRENT_LINE.remove();
+                    else CURRENT_LINE.set(prevLn);
+                }
             }
         }
         throw new IllegalArgumentException("Invalid assignment target for set!: " + target + locSuffix());
@@ -3222,6 +3516,7 @@ public final class Compiler {
         public final ValType[] slotHints;
         public final ValType returnHint;
         public final int line;
+        public final String sourceFile;
         public boolean clearCaptures;
 
         public FnMethod(
@@ -3251,6 +3546,7 @@ public final class Compiler {
             this.returnHint = returnHint != null ? returnHint : ValType.ANY;
             Integer cur = CURRENT_LINE.get();
             this.line = (cur != null && cur > 0) ? cur.intValue() : (body != null ? body.line : -1);
+            this.sourceFile = currentSourceFile();
         }
 
         public Object[] initFrame(Fn self, Object[][] capturedByMethod, int methodIdx) {
@@ -3269,14 +3565,48 @@ public final class Compiler {
         }
 
         public Object runBody(Object[] frame) {
-            if (!hasRecur) {
-                return body.eval(frame);
-            }
-            while (true) {
-                Object res = body.eval(frame);
-                if (res != RECUR_SENTINEL) return res;
+            try {
+                if (!hasRecur) {
+                    return body.eval(frame);
+                }
+                while (true) {
+                    Object res = body.eval(frame);
+                    if (res != RECUR_SENTINEL) return res;
+                }
+            } catch (Throwable t) {
+                attachInterpStackFrame(t, this.sourceFile, this.line);
+                throw RT.sneakyThrow(t);
             }
         }
+    }
+
+    private static final ThreadLocal<Throwable> INTERP_THROW_EX = new ThreadLocal<>();
+    private static final ThreadLocal<Integer> INTERP_THROW_LINE = new ThreadLocal<>();
+
+    static void recordInterpThrowLine(Throwable t, int line) {
+        if (line > 0 && INTERP_THROW_EX.get() != t) {
+            INTERP_THROW_EX.set(t);
+            INTERP_THROW_LINE.set(line);
+        }
+    }
+
+    private static void attachInterpStackFrame(Throwable t, String srcFile, int fallbackLine) {
+        int ln = fallbackLine;
+        if (INTERP_THROW_EX.get() == t) {
+            Integer recorded = INTERP_THROW_LINE.get();
+            if (recorded != null && recorded > 0) ln = recorded;
+            INTERP_THROW_EX.remove();
+            INTERP_THROW_LINE.remove();
+        }
+        if (srcFile == null || srcFile.isEmpty() || "NO_SOURCE_FILE".equals(srcFile) || ln <= 0) return;
+        int slash = Math.max(srcFile.lastIndexOf('/'), srcFile.lastIndexOf('\\'));
+        String baseFile = (slash >= 0 && slash + 1 < srcFile.length()) ? srcFile.substring(slash + 1) : srcFile;
+        StackTraceElement[] st = t.getStackTrace();
+        if (st.length > 0 && baseFile.equals(st[0].getFileName()) && st[0].getLineNumber() == ln) return;
+        StackTraceElement[] next = new StackTraceElement[st.length + 1];
+        next[0] = new StackTraceElement("cljl.interp.Fn", "invoke", baseFile, ln);
+        System.arraycopy(st, 0, next, 1, st.length);
+        t.setStackTrace(next);
     }
 
     static String currentSourceFile() {
@@ -4040,31 +4370,51 @@ public final class Compiler {
     public static final class Call0Node extends Node {
         public final Node fn;
         public Call0Node(Node fn) { this.fn = fn; }
-        @Override public Object eval(Object[] frame) { return ((clojure.lang.IFn) fn.eval(frame)).invoke(); }
+        @Override public Object eval(Object[] frame) {
+            Object f = fn.eval(frame);
+            try { return ((clojure.lang.IFn) f).invoke(); }
+            catch (Throwable t) { recordInterpThrowLine(t, this.line); throw RT.sneakyThrow(t); }
+        }
     }
 
     public static final class Call1Node extends Node {
         public final Node fn, a;
         public Call1Node(Node fn, Node a) { this.fn = fn; this.a = a; }
-        @Override public Object eval(Object[] frame) { return ((clojure.lang.IFn) fn.eval(frame)).invoke(a.eval(frame)); }
+        @Override public Object eval(Object[] frame) {
+            Object f = fn.eval(frame), va = a.eval(frame);
+            try { return ((clojure.lang.IFn) f).invoke(va); }
+            catch (Throwable t) { recordInterpThrowLine(t, this.line); throw RT.sneakyThrow(t); }
+        }
     }
 
     public static final class Call2Node extends Node {
         public final Node fn, a, b;
         public Call2Node(Node fn, Node a, Node b) { this.fn = fn; this.a = a; this.b = b; }
-        @Override public Object eval(Object[] frame) { return ((clojure.lang.IFn) fn.eval(frame)).invoke(a.eval(frame), b.eval(frame)); }
+        @Override public Object eval(Object[] frame) {
+            Object f = fn.eval(frame), va = a.eval(frame), vb = b.eval(frame);
+            try { return ((clojure.lang.IFn) f).invoke(va, vb); }
+            catch (Throwable t) { recordInterpThrowLine(t, this.line); throw RT.sneakyThrow(t); }
+        }
     }
 
     public static final class Call3Node extends Node {
         public final Node fn, a, b, c;
         public Call3Node(Node fn, Node a, Node b, Node c) { this.fn = fn; this.a = a; this.b = b; this.c = c; }
-        @Override public Object eval(Object[] frame) { return ((clojure.lang.IFn) fn.eval(frame)).invoke(a.eval(frame), b.eval(frame), c.eval(frame)); }
+        @Override public Object eval(Object[] frame) {
+            Object f = fn.eval(frame), va = a.eval(frame), vb = b.eval(frame), vc = c.eval(frame);
+            try { return ((clojure.lang.IFn) f).invoke(va, vb, vc); }
+            catch (Throwable t) { recordInterpThrowLine(t, this.line); throw RT.sneakyThrow(t); }
+        }
     }
 
     public static final class Call4Node extends Node {
         public final Node fn, a, b, c, d;
         public Call4Node(Node fn, Node a, Node b, Node c, Node d) { this.fn = fn; this.a = a; this.b = b; this.c = c; this.d = d; }
-        @Override public Object eval(Object[] frame) { return ((clojure.lang.IFn) fn.eval(frame)).invoke(a.eval(frame), b.eval(frame), c.eval(frame), d.eval(frame)); }
+        @Override public Object eval(Object[] frame) {
+            Object f = fn.eval(frame), va = a.eval(frame), vb = b.eval(frame), vc = c.eval(frame), vd = d.eval(frame);
+            try { return ((clojure.lang.IFn) f).invoke(va, vb, vc, vd); }
+            catch (Throwable t) { recordInterpThrowLine(t, this.line); throw RT.sneakyThrow(t); }
+        }
     }
 
     public static final class CallNNode extends Node {
@@ -4076,8 +4426,13 @@ public final class Compiler {
             Object fObj = fn.eval(frame);
             Object[] evaluated = new Object[args.length];
             for (int i = 0; i < args.length; i++) evaluated[i] = args[i].eval(frame);
-            if (fObj instanceof Fn f) return f.invokeVarargs(evaluated);
-            return ((clojure.lang.IFn) fObj).applyTo(PersistentList.createFromArray(evaluated));
+            try {
+                if (fObj instanceof Fn f) return f.invokeVarargs(evaluated);
+                return ((clojure.lang.IFn) fObj).applyTo(PersistentList.createFromArray(evaluated));
+            } catch (Throwable t) {
+                recordInterpThrowLine(t, this.line);
+                throw RT.sneakyThrow(t);
+            }
         }
     }
 
@@ -4573,9 +4928,14 @@ public final class Compiler {
             }
             Object[] evaluated = new Object[args.length];
             for (int i = 0; i < args.length; i++) evaluated[i] = args[i].eval(frame);
-            return paramTags != null
-                    ? Interop.invokeStaticMethodWithTags(clazz, methodName, paramTags, evaluated)
-                    : Interop.invokeStaticMethod(clazz, methodName, evaluated);
+            try {
+                return paramTags != null
+                        ? Interop.invokeStaticMethodWithTags(clazz, methodName, paramTags, evaluated)
+                        : Interop.invokeStaticMethod(clazz, methodName, evaluated);
+            } catch (Throwable t) {
+                recordInterpThrowLine(t, this.line);
+                throw RT.sneakyThrow(t);
+            }
         }
     }
 
@@ -4588,7 +4948,13 @@ public final class Compiler {
         }
         @Override
         public Object eval(Object[] frame) {
-            return Interop.getInstanceField(target.eval(frame), fieldName);
+            Object t = target.eval(frame);
+            try {
+                return Interop.getInstanceField(t, fieldName);
+            } catch (Throwable ex) {
+                recordInterpThrowLine(ex, this.line);
+                throw RT.sneakyThrow(ex);
+            }
         }
     }
 
@@ -4613,13 +4979,18 @@ public final class Compiler {
             Object t = target.eval(frame);
             Object[] evaluated = new Object[args.length];
             for (int i = 0; i < args.length; i++) evaluated[i] = args[i].eval(frame);
-            if (declaredClass != null) {
-                return Interop.invokeQualifiedInstanceMethod(declaredClass, methodName, paramTags, t, evaluated);
+            try {
+                if (declaredClass != null) {
+                    return Interop.invokeQualifiedInstanceMethod(declaredClass, methodName, paramTags, t, evaluated);
+                }
+                if (paramTags != null) {
+                    return Interop.invokeInstanceMethodWithTags(t, methodName, paramTags, evaluated);
+                }
+                return Interop.invokeInstanceMethod(t, methodName, evaluated);
+            } catch (Throwable ex) {
+                recordInterpThrowLine(ex, this.line);
+                throw RT.sneakyThrow(ex);
             }
-            if (paramTags != null) {
-                return Interop.invokeInstanceMethodWithTags(t, methodName, paramTags, evaluated);
-            }
-            return Interop.invokeInstanceMethod(t, methodName, evaluated);
         }
     }
 
@@ -4644,7 +5015,14 @@ public final class Compiler {
         }
         @Override
         public Object eval(Object[] frame) {
-            return Interop.setInstanceField(target.eval(frame), fieldName, val.eval(frame));
+            Object t = target.eval(frame);
+            Object v = val.eval(frame);
+            try {
+                return Interop.setInstanceField(t, fieldName, v);
+            } catch (Throwable ex) {
+                recordInterpThrowLine(ex, this.line);
+                throw RT.sneakyThrow(ex);
+            }
         }
     }
 
@@ -4659,7 +5037,13 @@ public final class Compiler {
         }
         @Override
         public Object eval(Object[] frame) {
-            return Interop.setStaticField(clazz, fieldName, val.eval(frame));
+            Object v = val.eval(frame);
+            try {
+                return Interop.setStaticField(clazz, fieldName, v);
+            } catch (Throwable ex) {
+                recordInterpThrowLine(ex, this.line);
+                throw RT.sneakyThrow(ex);
+            }
         }
     }
 

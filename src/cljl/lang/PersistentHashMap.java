@@ -82,6 +82,14 @@ public final class PersistentHashMap extends clojure.lang.PersistentHashMap
         return createWithCheck(init.toArray());
     }
 
+    public static PersistentHashMap create(Map<?, ?> other) {
+        TransientHashMap t = EMPTY.asTransient();
+        for (Map.Entry<?, ?> e : other.entrySet()) {
+            t = t.assoc(e.getKey(), e.getValue());
+        }
+        return t.persistent();
+    }
+
     public static PersistentHashMap createFromMap(Map<?, ?> m) {
         if (m == null || m.isEmpty()) return EMPTY;
         if (m instanceof PersistentHashMap phm) return phm;

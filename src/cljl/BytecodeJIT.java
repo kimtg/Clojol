@@ -6169,6 +6169,7 @@ public final class BytecodeJIT {
             Class<?> ret = m.getReturnType();
             int argWords = emitJavaArgs(sm.args, pts);
             int retWords = slotWidth(ret);
+            recordLine(sm.line);
             invokestatic(owner, m.getName(), methodDesc(ret, pts), argWords, retWords);
         }
 
@@ -6180,6 +6181,7 @@ public final class BytecodeJIT {
             emitRef(im.target, im.declaredClass != null ? im.declaredClass : ownerCls);
             int argWords = 1 + emitJavaArgs(im.args, pts);
             int retWords = slotWidth(ret);
+            recordLine(im.line);
             if (ownerCls.isInterface()) {
                 invokeinterface(owner, m.getName(), methodDesc(ret, pts), argWords, retWords);
             } else {
@@ -6198,6 +6200,7 @@ public final class BytecodeJIT {
             String owner = ownerCls.getName().replace('.', '/');
             Class<?> ft = f.getType();
             emitRef(inf.target, ownerCls);
+            recordLine(inf.line);
             getfield(owner, f.getName(), typeDesc(ft), slotWidth(ft));
         }
 
@@ -7281,9 +7284,11 @@ public final class BytecodeJIT {
                     loadConstObj(sm.paramTags);
                     checkcast("[Ljava/lang/Class;");
                     emitObjectArrayOrEmpty(sm.args);
+                    recordLine(sm.line);
                     invokestatic("cljl/Interop", "invokeStaticMethodWithTags", "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;", 4, 1);
                 } else {
                     emitObjectArrayOrEmpty(sm.args);
+                    recordLine(sm.line);
                     invokestatic("cljl/Interop", "invokeStaticMethod", "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", 3, 1);
                 }
                 return false;
@@ -7297,6 +7302,7 @@ public final class BytecodeJIT {
                 }
                 emitBoxed(inf.target);
                 ldcString(inf.fieldName);
+                recordLine(inf.line);
                 invokestatic("cljl/Interop", "getInstanceField", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;", 2, 1);
                 return false;
             }
@@ -7319,6 +7325,7 @@ public final class BytecodeJIT {
                     }
                     emitBoxed(im.target);
                     emitObjectArrayOrEmpty(im.args);
+                    recordLine(im.line);
                     invokestatic("cljl/Interop", "invokeQualifiedInstanceMethod", "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", 5, 1);
                 } else if (im.paramTags != null) {
                     emitBoxed(im.target);
@@ -7326,11 +7333,13 @@ public final class BytecodeJIT {
                     loadConstObj(im.paramTags);
                     checkcast("[Ljava/lang/Class;");
                     emitObjectArrayOrEmpty(im.args);
+                    recordLine(im.line);
                     invokestatic("cljl/Interop", "invokeInstanceMethodWithTags", "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;", 4, 1);
                 } else {
                     emitBoxed(im.target);
                     ldcString(im.methodName);
                     emitObjectArrayOrEmpty(im.args);
+                    recordLine(im.line);
                     invokestatic("cljl/Interop", "invokeInstanceMethod", "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", 3, 1);
                 }
                 return false;

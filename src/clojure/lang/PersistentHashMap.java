@@ -15,7 +15,7 @@ public abstract class PersistentHashMap extends APersistentMap implements IObj, 
     }
 
     public static cljl.lang.PersistentHashMap create(Map<?, ?> other) {
-        return cljl.lang.PersistentHashMap.createFromMap(other);
+        return cljl.lang.PersistentHashMap.create(other);
     }
 
     public static cljl.lang.PersistentHashMap create(ISeq items) {

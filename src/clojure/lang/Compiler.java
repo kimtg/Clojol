@@ -36,22 +36,43 @@ public final class Compiler {
         return cljl.Compiler.macroexpand(form);
     }
 
-    public static class CompilerException extends RuntimeException {
+    public static class CompilerException extends RuntimeException implements IExceptionInfo {
         private static final long serialVersionUID = 1L;
         public final String source;
         public final int line;
+        public final int column;
+        public final cljl.lang.PersistentHashMap data;
 
         public CompilerException(String source, int line, Throwable cause) {
-            super("Syntax error compiling at (" + source + ":" + line + ")"
+            this(source, line, 0, cljl.Keyword.intern("compile-syntax-check"), cause);
+        }
+
+        public CompilerException(String source, int line, int column, cljl.Keyword phase, Throwable cause) {
+            super("Syntax error compiling at (" + source + ":" + line + ":" + column + ")"
                     + (cause != null && cause.getMessage() != null ? ": " + cause.getMessage() : ""), cause);
             this.source = source;
             this.line = line;
+            this.column = column;
+            cljl.lang.PersistentHashMap m = cljl.lang.PersistentHashMap.EMPTY
+                    .assoc(cljl.Keyword.intern("clojure.error", "phase"), phase != null ? phase : cljl.Keyword.intern("compile-syntax-check"));
+            if (source != null) m = m.assoc(cljl.Keyword.intern("clojure.error", "source"), source);
+            if (line > 0) m = m.assoc(cljl.Keyword.intern("clojure.error", "line"), Long.valueOf(line));
+            if (column > 0) m = m.assoc(cljl.Keyword.intern("clojure.error", "column"), Long.valueOf(column));
+            this.data = m;
         }
 
         public CompilerException(String message, Throwable cause) {
             super(message, cause);
             this.source = null;
             this.line = -1;
+            this.column = -1;
+            this.data = cljl.lang.PersistentHashMap.EMPTY
+                    .assoc(cljl.Keyword.intern("clojure.error", "phase"), cljl.Keyword.intern("compile-syntax-check"));
+        }
+
+        @Override
+        public IPersistentMap getData() {
+            return data;
         }
     }
 

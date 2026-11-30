@@ -116,8 +116,37 @@ public final class Core {
         ns.intern(name, val);
     }
 
-    private static void defMacro(Namespace ns, String name, Fn fn) {
-        ns.internMacro(name, fn);
+    private static Var defMacro(Namespace ns, String name, Fn fn) {
+        return ns.internMacro(name, fn);
+    }
+
+    static PersistentVector qualifyArglistTag(PersistentVector pv) {
+        if (pv == null || pv.meta() == null) return pv;
+        Keyword tagKw = Keyword.intern("tag");
+        Object rawTag = pv.meta().valAt(tagKw);
+        if (rawTag instanceof Symbol ts) {
+            String tn = ts.toString();
+            if (isPrimitiveOrArrayTag(tn)) return pv;
+            Class<?> cls = Interop.resolveClass(RT.currentNS(), tn);
+            if (cls == null) {
+                throw new clojure.lang.Compiler.CompilerException(
+                        Compiler.currentSourceFile(),
+                        Compiler.currentLine(),
+                        new IllegalArgumentException("Unable to resolve classname: " + ts));
+            }
+            if (!cls.isPrimitive() && !cls.isArray()) {
+                return pv.withMeta(pv.meta().assoc(tagKw, Symbol.intern(cls.getName())));
+            }
+        }
+        return pv;
+    }
+
+    private static boolean isPrimitiveOrArrayTag(String tn) {
+        return switch (tn) {
+            case "boolean", "byte", "char", "short", "int", "long", "float", "double", "void",
+                 "booleans", "bytes", "chars", "shorts", "ints", "longs", "floats", "doubles", "objects" -> true;
+            default -> false;
+        };
     }
 
     private static Object expandDefn(Object[] args) {
@@ -155,8 +184,8 @@ public final class Core {
             }
             List<Object> arglists = new ArrayList<>();
             for (int i = idx; i < endIdx; i++) {
-                if (args[i] instanceof ISeq clause && clause.seq() != null && clause.first() instanceof PersistentVector) {
-                    arglists.add(clause.first());
+                if (args[i] instanceof ISeq clause && clause.seq() != null && clause.first() instanceof PersistentVector pv) {
+                    arglists.add(qualifyArglistTag(pv));
                 } else {
                     throw new clojure.lang.ExceptionInfo("Call to clojure.core/defn did not conform to spec.", PersistentHashMap.EMPTY);
                 }
@@ -165,7 +194,7 @@ public final class Core {
                 meta = meta.assoc(arglistsKw, PersistentList.createFromArray(quoteSym, PersistentList.create(arglists)));
             }
         } else {
-            PersistentVector paramsVec = (PersistentVector) args[idx];
+            PersistentVector paramsVec = qualifyArglistTag((PersistentVector) args[idx]);
             if (!meta.containsKey(arglistsKw)) {
                 meta = meta.assoc(arglistsKw, PersistentList.createFromArray(quoteSym, PersistentList.createFromArray(paramsVec)));
             }
@@ -2467,7 +2496,12 @@ public final class Core {
                 }
             }
             Namespace target = Namespace.find(libSym);
-            if (target == null) throw new RuntimeException("Namespace not found after require: " + libSym);
+            if (target == null) {
+                if (asAlias != null || asAliasOnly != null || referList != null || referAll || isUse) {
+                    throw new RuntimeException("Namespace not found after require: " + libSym);
+                }
+                return;
+            }
             if (asAlias != null) RT.currentNS().addAlias(asAlias, target);
             if (asAliasOnly != null) RT.currentNS().addAlias(asAliasOnly, target);
             if (referList != null) {
@@ -2654,6 +2688,15 @@ public final class Core {
         }
         if (LOADED_LIBS.contains(nsName) && Namespace.find(nsName) != null) return;
         if (isLibLoading(nsName)) return;
+        Var loadVar = RT.CLOJURE_NS.findInternedVar(Symbol.intern("load"));
+        if (loadVar != null && loadVar.isBound()) {
+            Object loadFn = loadVar.deref();
+            if (loadFn instanceof Fn f && loadFn != CoreExtras.DEFAULT_LOAD_FN) {
+                String rel = nsName.replace('.', '/').replace('-', '_');
+                f.invoke("/" + rel);
+                return;
+            }
+        }
         boolean contribFallback = isContribFallbackLib(nsName);
         if (!contribFallback && StdLib.ensureLoaded(nsName)) {
             LOADED_LIBS.add(nsName);
@@ -2948,7 +2991,14 @@ public final class Core {
 
         defMacro(ns, "loop", new CoreFnV(76, "loop"));
 
-        defMacro(ns, "when", new CoreFnV(77, "when"));
+        Var whenVar = defMacro(ns, "when", new CoreFnV(77, "when"));
+        whenVar.setMeta(whenVar.meta()
+                .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(
+                        PersistentVector.createOwning(Symbol.intern("test"), Symbol.intern("&"), Symbol.intern("body"))))
+                .assoc(Keyword.intern("doc"), "Evaluates test. If logical true, evaluates body in an implicit do.")
+                .assoc(Keyword.intern("file"), "clojure/core.clj")
+                .assoc(Keyword.intern("line"), 480L)
+                .assoc(Keyword.intern("column"), 1L));
 
         defMacro(ns, "when-not", new CoreFnV(78, "when-not"));
 

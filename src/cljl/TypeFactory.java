@@ -464,12 +464,19 @@ public final class TypeFactory {
         return defineReloadableClass(binaryName, bytes);
     }
 
+    public static void loadNamespace(String nsName) {
+        if (nsName != null && !nsName.isEmpty()) {
+            RT.ensureInit();
+            Core.loadLib(nsName);
+        }
+    }
+
     public static synchronized Class<?> defineRecord(
             String binaryName,
             String[] fieldNames,
             Class<?>[] interfaces,
             Map<String, Fn> methodImpls) {
-        return defineRecord(binaryName, fieldNames, null, interfaces, methodImpls, Collections.emptyList());
+        return defineRecord(binaryName, fieldNames, null, interfaces, methodImpls, Collections.emptyList(), null);
     }
 
     public static synchronized Class<?> defineRecord(
@@ -479,6 +486,17 @@ public final class TypeFactory {
             Class<?>[] interfaces,
             Map<String, Fn> methodImpls,
             List<Protocol> directProtos) {
+        return defineRecord(binaryName, fieldNames, fieldTypes, interfaces, methodImpls, directProtos, null);
+    }
+
+    public static synchronized Class<?> defineRecord(
+            String binaryName,
+            String[] fieldNames,
+            char[] fieldTypes,
+            Class<?>[] interfaces,
+            Map<String, Fn> methodImpls,
+            List<Protocol> directProtos,
+            String loadNsName) {
         char[] ftypes = new char[fieldNames.length];
         for (int i = 0; i < fieldNames.length; i++) {
             ftypes[i] = (fieldTypes != null && i < fieldTypes.length) ? fieldTypes[i] : 'O';
@@ -532,7 +550,7 @@ public final class TypeFactory {
         }
         // Static fields: KEYS ([Ljava/lang/Object;) initialized lazily via <clinit>
         cw.addField(0x001a, "__KEYS", "[Ljava/lang/Object;"); // PRIVATE | STATIC | FINAL
-        cw.emitRecordClinit(fieldNames);
+        cw.emitRecordClinit(fieldNames, loadNsName);
 
         // Short ctor: (Object f0, ...) -> this(f0, ..., null, null)
         cw.emitRecordShortCtor(fieldNames);
@@ -673,6 +691,18 @@ public final class TypeFactory {
             Class<?>[] interfaces,
             Map<String, Fn> methodImpls,
             List<Protocol> directProtos) {
+        return defineType(binaryName, fieldNames, fieldTypes, mutability, interfaces, methodImpls, directProtos, null);
+    }
+
+    public static synchronized Class<?> defineType(
+            String binaryName,
+            String[] fieldNames,
+            char[] fieldTypes,
+            int[] mutability,
+            Class<?>[] interfaces,
+            Map<String, Fn> methodImpls,
+            List<Protocol> directProtos,
+            String loadNsName) {
         char[] ftypes = new char[fieldNames.length];
         for (int i = 0; i < fieldNames.length; i++) {
             ftypes[i] = (fieldTypes != null && i < fieldTypes.length) ? fieldTypes[i] : 'O';
@@ -727,6 +757,9 @@ public final class TypeFactory {
                 default -> 0x0011; // PUBLIC | FINAL (immutable)
             };
             cw.addField(flags, fieldNames[i], ClassWriter.fieldDescFor(ftypes[i]));
+        }
+        if (loadNsName != null) {
+            cw.emitLoadNsClinit(loadNsName);
         }
         cw.emitTypedSimpleCtor(fieldNames, ftypes);
         cw.emitGetBasisMethod(binaryName);
@@ -1282,7 +1315,7 @@ public final class TypeFactory {
             } catch (IOException e) { throw new RuntimeException(e); }
         }
 
-        void emitRecordClinit(String[] fieldNames) {
+        void emitRecordClinit(String[] fieldNames, String loadNsName) {
             MethodAssembler ma = new MethodAssembler(this);
             ma.iconst(fieldNames.length);
             ma.anewarray("java/lang/Object");
@@ -1294,8 +1327,20 @@ public final class TypeFactory {
                 ma.aastore();
             }
             ma.putstatic(className, "__KEYS", "[Ljava/lang/Object;");
+            if (loadNsName != null) {
+                ma.ldcString(loadNsName);
+                ma.invokestatic("cljl/TypeFactory", "loadNamespace", "(Ljava/lang/String;)V");
+            }
             ma.vreturn();
             addCodeMethod(0x0008, "<clinit>", "()V", 6, 0, ma.toBytes());
+        }
+
+        void emitLoadNsClinit(String loadNsName) {
+            MethodAssembler ma = new MethodAssembler(this);
+            ma.ldcString(loadNsName);
+            ma.invokestatic("cljl/TypeFactory", "loadNamespace", "(Ljava/lang/String;)V");
+            ma.vreturn();
+            addCodeMethod(0x0008, "<clinit>", "()V", 2, 0, ma.toBytes());
         }
 
         void emitRecordShortCtor(String[] fieldNames) {

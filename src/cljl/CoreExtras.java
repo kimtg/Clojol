@@ -24,6 +24,7 @@ import java.util.concurrent.*;
  * hierarchies, STM/Agents/Tap concurrency, arrays, and protocols/records/types.
  */
 public final class CoreExtras {
+    static volatile Fn DEFAULT_LOAD_FN;
 
     private static final Object REDUCED_NONE = new Object();
 
@@ -929,7 +930,8 @@ public final class CoreExtras {
         def(ns, "intern", new ExtraFn23(40, 14, "intern"));
         def(ns, "requiring-resolve", new ExtraFn1(97, "requiring-resolve"));
         def(ns, "loaded-libs", new ExtraFn0(3, "loaded-libs"));
-        def(ns, "load", new ExtraFnV(32, "load"));
+        DEFAULT_LOAD_FN = new ExtraFnV(32, "load");
+        def(ns, "load", DEFAULT_LOAD_FN);
         def(ns, "load-reader", new ExtraFn1(98, "load-reader"));
         def(ns, "compile", new ExtraFn1(99, "compile"));
 
@@ -1166,10 +1168,15 @@ public final class CoreExtras {
         List<Object> protoMapKVs = new ArrayList<>();
         Set<String> javaMethodNameSet = new LinkedHashSet<>();
 
+        boolean loadNs = false;
+        Keyword loadNsKw = Keyword.intern("load-ns");
         int i = 2;
         while (i < args.length) {
-            // Skip keyword options such as :load-ns true/false
-            if (args[i] instanceof Keyword) {
+            // Parse keyword options such as :load-ns true/false
+            if (args[i] instanceof Keyword kw) {
+                if (loadNsKw.equals(kw) && i + 1 < args.length) {
+                    loadNs = RT.truthy(args[i + 1]);
+                }
                 i += 2;
                 continue;
             }
@@ -1207,7 +1214,8 @@ public final class CoreExtras {
                     PersistentVector.create(specs),
                     PersistentVector.create(javaMethodNames),
                     PersistentVector.create(fieldTypeTags),
-                    PersistentList.createFromArray(Symbol.intern("quote"), fieldsVec));
+                    PersistentList.createFromArray(Symbol.intern("quote"), fieldsVec),
+                    Boolean.valueOf(loadNs));
             Object attachImplsForm = PersistentList.createFromArray(
                     Symbol.intern("clojure.core", "register-record-impls*"),
                     PersistentList.createFromArray(Symbol.intern("quote"), nameSym),
@@ -1223,7 +1231,8 @@ public final class CoreExtras {
                 PersistentVector.create(javaMethodNames),
                 PersistentVector.create(mutModes),
                 PersistentVector.create(fieldTypeTags),
-                PersistentList.createFromArray(Symbol.intern("quote"), fieldsVec));
+                PersistentList.createFromArray(Symbol.intern("quote"), fieldsVec),
+                Boolean.valueOf(loadNs));
         Object attachTypeImplsForm = PersistentList.createFromArray(
                 Symbol.intern("clojure.core", "register-type-impls*"),
                 PersistentList.createFromArray(Symbol.intern("quote"), nameSym),
@@ -3594,7 +3603,7 @@ public final class CoreExtras {
                                             "Definition of function " + mname.name + " in protocol " + pname.name
                                                     + " must take at least one arg.");
                                 }
-                                arglists.add(v);
+                                arglists.add(Core.qualifyArglistTag(v));
                                 boolean variadic = false;
                                 for (int ai = 0; ai < v.count(); ai++) {
                                     if (v.nth(ai) instanceof Symbol as && as.ns == null && "&".equals(as.name)) {
@@ -3936,24 +3945,28 @@ public final class CoreExtras {
                     placeholderMethods.put(mn, null);
                     implMethodNames.add(mn);
                 }
+                boolean loadNs = args.length > 6 && RT.truthy(args[6]);
+                boolean aotMode = loadNs || RT.truthy(RT.COMPILE_FILES.deref());
                 List<Protocol> directProtos = new ArrayList<>();
                 Set<Class<?>> directProtoIfaces = new HashSet<>();
-                for (ISeq s = RT.seq(args[2]); s != null; s = s.next()) {
-                    Object item = s.first();
-                    Protocol p = item instanceof Protocol pr ? pr : (item instanceof Class<?> c ? Protocol.findByInterface(c) : null);
-                    if (p != null && p.onInterface != null && p.interfaceMethodArities != null && !p.interfaceMethodArities.isEmpty()) {
-                        if (implMethodNames.containsAll(p.interfaceMethodArities.keySet())) {
-                            directProtos.add(p);
-                            directProtoIfaces.add(p.onInterface);
+                if (!aotMode) {
+                    for (ISeq s = RT.seq(args[2]); s != null; s = s.next()) {
+                        Object item = s.first();
+                        Protocol p = item instanceof Protocol pr ? pr : (item instanceof Class<?> c ? Protocol.findByInterface(c) : null);
+                        if (p != null && p.onInterface != null && p.interfaceMethodArities != null && !p.interfaceMethodArities.isEmpty()) {
+                            if (implMethodNames.containsAll(p.interfaceMethodArities.keySet())) {
+                                directProtos.add(p);
+                                directProtoIfaces.add(p.onInterface);
+                            }
                         }
                     }
-                }
-                if (!directProtoIfaces.isEmpty() && ifaces.length > 0) {
-                    List<Class<?>> filtered = new ArrayList<>(ifaces.length);
-                    for (Class<?> ic : ifaces) {
-                        if (!directProtoIfaces.contains(ic)) filtered.add(ic);
+                    if (!directProtoIfaces.isEmpty() && ifaces.length > 0) {
+                        List<Class<?>> filtered = new ArrayList<>(ifaces.length);
+                        for (Class<?> ic : ifaces) {
+                            if (!directProtoIfaces.contains(ic)) filtered.add(ic);
+                        }
+                        ifaces = filtered.toArray(new Class<?>[0]);
                     }
-                    ifaces = filtered.toArray(new Class<?>[0]);
                 }
                 char[] fieldTypes = new char[fields.length];
                 Arrays.fill(fieldTypes, 'O');
@@ -3965,7 +3978,7 @@ public final class CoreExtras {
                 }
                 Namespace cur = RT.currentNS();
                 String binaryName = cur.name.name.replace('-', '_') + "." + nameSym.name;
-                Class<?> recCls = TypeFactory.defineRecord(binaryName, fields, fieldTypes, ifaces, placeholderMethods, directProtos);
+                Class<?> recCls = TypeFactory.defineRecord(binaryName, fields, fieldTypes, ifaces, placeholderMethods, directProtos, loadNs ? cur.name.name : null);
                 if (args.length > 5 && args[5] instanceof PersistentVector basisVec) {
                     TypeFactory.setTypeBasis(binaryName, basisVec);
                 }
@@ -4067,24 +4080,28 @@ public final class CoreExtras {
                     placeholderMethods.put(mn, null);
                     implMethodNames.add(mn);
                 }
+                boolean loadNs = args.length > 7 && RT.truthy(args[7]);
+                boolean aotMode = loadNs || RT.truthy(RT.COMPILE_FILES.deref());
                 List<Protocol> directProtos = new ArrayList<>();
                 Set<Class<?>> directProtoIfaces = new HashSet<>();
-                for (ISeq s = RT.seq(args[2]); s != null; s = s.next()) {
-                    Object item = s.first();
-                    Protocol p = item instanceof Protocol pr ? pr : (item instanceof Class<?> c ? Protocol.findByInterface(c) : null);
-                    if (p != null && p.onInterface != null && p.interfaceMethodArities != null && !p.interfaceMethodArities.isEmpty()) {
-                        if (implMethodNames.containsAll(p.interfaceMethodArities.keySet())) {
-                            directProtos.add(p);
-                            directProtoIfaces.add(p.onInterface);
+                if (!aotMode) {
+                    for (ISeq s = RT.seq(args[2]); s != null; s = s.next()) {
+                        Object item = s.first();
+                        Protocol p = item instanceof Protocol pr ? pr : (item instanceof Class<?> c ? Protocol.findByInterface(c) : null);
+                        if (p != null && p.onInterface != null && p.interfaceMethodArities != null && !p.interfaceMethodArities.isEmpty()) {
+                            if (implMethodNames.containsAll(p.interfaceMethodArities.keySet())) {
+                                directProtos.add(p);
+                                directProtoIfaces.add(p.onInterface);
+                            }
                         }
                     }
-                }
-                if (!directProtoIfaces.isEmpty() && ifaces.length > 0) {
-                    List<Class<?>> filtered = new ArrayList<>(ifaces.length);
-                    for (Class<?> ic : ifaces) {
-                        if (!directProtoIfaces.contains(ic)) filtered.add(ic);
+                    if (!directProtoIfaces.isEmpty() && ifaces.length > 0) {
+                        List<Class<?>> filtered = new ArrayList<>(ifaces.length);
+                        for (Class<?> ic : ifaces) {
+                            if (!directProtoIfaces.contains(ic)) filtered.add(ic);
+                        }
+                        ifaces = filtered.toArray(new Class<?>[0]);
                     }
-                    ifaces = filtered.toArray(new Class<?>[0]);
                 }
                 int[] mutModes = new int[fields.length];
                 if (args.length > 4 && args[4] != null) {
@@ -4105,7 +4122,7 @@ public final class CoreExtras {
                 }
                 Namespace cur = RT.currentNS();
                 String binaryName = cur.name.name.replace('-', '_') + "." + nameSym.name;
-                Class<?> typeCls = TypeFactory.defineType(binaryName, fields, fieldTypes, mutModes, ifaces, placeholderMethods, directProtos);
+                Class<?> typeCls = TypeFactory.defineType(binaryName, fields, fieldTypes, mutModes, ifaces, placeholderMethods, directProtos, loadNs ? cur.name.name : null);
                 if (args.length > 6 && args[6] instanceof PersistentVector basisVec) {
                     TypeFactory.setTypeBasis(binaryName, basisVec);
                 }
