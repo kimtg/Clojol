@@ -486,16 +486,12 @@ public final class Reader {
 
     private Object readList(int startLine, int startCol) {
         List<Object> items = readDelimited(')');
-        int endLine = line;
-        int endCol = col;
         ISeq list = PersistentList.create(items);
         if (list instanceof PersistentList pl) {
-            PersistentHashMap meta = PersistentHashMap.EMPTY
-                    .assoc(LINE_KW, (long) startLine)
-                    .assoc(COLUMN_KW, (long) startCol)
-                    .assoc(END_LINE_KW, (long) endLine)
-                    .assoc(END_COLUMN_KW, (long) endCol);
-            return pl.withMeta(meta);
+            IPersistentMap orderedMeta = RT.mapUniqueKeys(
+                    LINE_KW, (long) startLine,
+                    COLUMN_KW, (long) startCol);
+            return pl.withMeta(PersistentHashMap.fromMap(orderedMeta));
         }
         return list;
     }

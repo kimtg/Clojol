@@ -905,9 +905,16 @@ public final class Compiler {
             }
 
             if (form instanceof PersistentVector pv) {
-                if (pv.count() == 0) return new ConstNode(pv.meta() != null ? PersistentVector.EMPTY.withMeta(pv.meta()) : PersistentVector.EMPTY);
+                PersistentHashMap formMeta = pv.meta();
+                Node metaNode = compileLiteralMeta(formMeta, scope);
+                if (pv.count() == 0) {
+                    if (metaNode == null || metaNode instanceof ConstNode) {
+                        return new ConstNode(formMeta != null ? PersistentVector.EMPTY.withMeta(formMeta) : PersistentVector.EMPTY);
+                    }
+                    return new VectorNode(new Node[0], metaNode);
+                }
                 Node[] elems = new Node[pv.count()];
-                boolean allConst = true;
+                boolean allConst = (metaNode == null || metaNode instanceof ConstNode);
                 for (int i = 0; i < pv.count(); i++) {
                     elems[i] = compile(pv.nth(i), scope, false);
                     if (!(elems[i] instanceof ConstNode)) allConst = false;
@@ -915,19 +922,23 @@ public final class Compiler {
                 if (allConst) {
                     Object[] vals = new Object[elems.length];
                     for (int i = 0; i < elems.length; i++) vals[i] = ((ConstNode) elems[i]).val;
-                    return new ConstNode(PersistentVector.createOwning(vals).withMeta(pv.meta()));
+                    return new ConstNode(PersistentVector.createOwning(vals).withMeta(formMeta));
                 }
-                return new VectorNode(elems);
+                return new VectorNode(elems, metaNode);
             }
 
             if (form instanceof IPersistentMap pm && !(form instanceof clojure.lang.IRecord)) {
                 PersistentHashMap formMeta = (pm instanceof IMeta im) ? im.meta() : null;
+                Node metaNode = compileLiteralMeta(formMeta, scope);
                 if (pm.count() == 0) {
-                    return new ConstNode(formMeta != null ? PersistentArrayMap.EMPTY.withMeta(formMeta) : PersistentArrayMap.EMPTY);
+                    if (metaNode == null || metaNode instanceof ConstNode) {
+                        return new ConstNode(formMeta != null ? PersistentArrayMap.EMPTY.withMeta(formMeta) : PersistentArrayMap.EMPTY);
+                    }
+                    return new MapNode(new Node[0], metaNode);
                 }
                 Node[] kvs = new Node[pm.count() * 2];
                 int i = 0;
-                boolean allConst = true;
+                boolean allConst = (metaNode == null || metaNode instanceof ConstNode);
                 for (ISeq s = pm.seq(); s != null; s = s.next()) {
                     Map.Entry<?, ?> me = (Map.Entry<?, ?>) s.first();
                     kvs[i] = compile(me.getKey(), scope, false);
@@ -942,14 +953,21 @@ public final class Compiler {
                     if (formMeta != null && res instanceof IObj io) res = (IPersistentMap) io.withMeta(formMeta);
                     return new ConstNode(res);
                 }
-                return new MapNode(kvs);
+                return new MapNode(kvs, metaNode);
             }
 
             if (form instanceof PersistentHashSet ps) {
-                if (ps.count() == 0) return new ConstNode(ps.meta() != null ? PersistentHashSet.EMPTY.withMeta(ps.meta()) : PersistentHashSet.EMPTY);
+                PersistentHashMap formMeta = ps.meta();
+                Node metaNode = compileLiteralMeta(formMeta, scope);
+                if (ps.count() == 0) {
+                    if (metaNode == null || metaNode instanceof ConstNode) {
+                        return new ConstNode(formMeta != null ? PersistentHashSet.EMPTY.withMeta(formMeta) : PersistentHashSet.EMPTY);
+                    }
+                    return new SetNode(new Node[0], metaNode);
+                }
                 Node[] elems = new Node[ps.count()];
                 int i = 0;
-                boolean allConst = true;
+                boolean allConst = (metaNode == null || metaNode instanceof ConstNode);
                 for (ISeq s = ps.seq(); s != null; s = s.next()) {
                     elems[i] = compile(s.first(), scope, false);
                     if (!(elems[i] instanceof ConstNode)) allConst = false;
@@ -958,9 +976,9 @@ public final class Compiler {
                 if (allConst) {
                     Object[] vals = new Object[elems.length];
                     for (int j = 0; j < elems.length; j++) vals[j] = ((ConstNode) elems[j]).val;
-                    return new ConstNode(PersistentHashSet.create(vals).withMeta(ps.meta()));
+                    return new ConstNode(PersistentHashSet.create(vals).withMeta(formMeta));
                 }
-                return new SetNode(elems);
+                return new SetNode(elems, metaNode);
             }
 
             if (form instanceof ISeq seq) {
@@ -1357,6 +1375,20 @@ public final class Compiler {
         }
         if (evalMap.count() == 0) return null;
         return compile(evalMap, scope, false);
+    }
+
+    private static Node compileLiteralMeta(PersistentHashMap rawMeta, Scope scope) {
+        if (rawMeta == null || rawMeta.count() == 0) return null;
+        boolean hasDynamic = false;
+        for (ISeq s = rawMeta.seq(); s != null; s = s.next()) {
+            PersistentHashMap.MapEntry me = (PersistentHashMap.MapEntry) s.first();
+            if (hasEvaluatableForm(me.key) || hasEvaluatableForm(me.val)) {
+                hasDynamic = true;
+                break;
+            }
+        }
+        if (!hasDynamic) return new ConstNode(rawMeta);
+        return compile(PersistentHashMap.orderedView(rawMeta), scope, false);
     }
 
     private static boolean isTopLevelFnForm(Object form) {
@@ -1820,15 +1852,15 @@ public final class Compiler {
         }
         if (n instanceof VectorNode vn) {
             for (Node e : vn.elems) if (scanCapturesInLoop(e, capSet, inLoop)) return true;
-            return false;
+            return vn.metaNode != null && scanCapturesInLoop(vn.metaNode, capSet, inLoop);
         }
         if (n instanceof MapNode mn) {
             for (Node e : mn.kvs) if (scanCapturesInLoop(e, capSet, inLoop)) return true;
-            return false;
+            return mn.metaNode != null && scanCapturesInLoop(mn.metaNode, capSet, inLoop);
         }
         if (n instanceof SetNode sn) {
             for (Node e : sn.elems) if (scanCapturesInLoop(e, capSet, inLoop)) return true;
-            return false;
+            return sn.metaNode != null && scanCapturesInLoop(sn.metaNode, capSet, inLoop);
         }
         if (n instanceof InstanceMethodNode im) {
             if (scanCapturesInLoop(im.target, capSet, inLoop)) return true;
@@ -1936,9 +1968,9 @@ public final class Compiler {
         if (n instanceof VarCall3Node c) { scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.c, readCount, singleRead, unsafe, inLoop, inTry); return; }
         if (n instanceof VarCall4Node c) { scanLocalUses(c.a, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.b, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.c, readCount, singleRead, unsafe, inLoop, inTry); scanLocalUses(c.d, readCount, singleRead, unsafe, inLoop, inTry); return; }
         if (n instanceof VarCallNNode c) { for (Node a : c.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry); return; }
-        if (n instanceof VectorNode vn) { for (Node e : vn.elems) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); return; }
-        if (n instanceof MapNode mn) { for (Node e : mn.kvs) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); return; }
-        if (n instanceof SetNode sn) { for (Node e : sn.elems) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof VectorNode vn) { for (Node e : vn.elems) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); if (vn.metaNode != null) scanLocalUses(vn.metaNode, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof MapNode mn) { for (Node e : mn.kvs) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); if (mn.metaNode != null) scanLocalUses(mn.metaNode, readCount, singleRead, unsafe, inLoop, inTry); return; }
+        if (n instanceof SetNode sn) { for (Node e : sn.elems) scanLocalUses(e, readCount, singleRead, unsafe, inLoop, inTry); if (sn.metaNode != null) scanLocalUses(sn.metaNode, readCount, singleRead, unsafe, inLoop, inTry); return; }
         if (n instanceof InstanceMethodNode im) {
             scanLocalUses(im.target, readCount, singleRead, unsafe, inLoop, inTry);
             for (Node a : im.args) scanLocalUses(a, readCount, singleRead, unsafe, inLoop, inTry);
@@ -3467,34 +3499,44 @@ public final class Compiler {
 
     public static final class VectorNode extends Node {
         public final Node[] elems;
-        public VectorNode(Node[] elems) { this.elems = elems; }
+        public final Node metaNode;
+        public VectorNode(Node[] elems) { this(elems, null); }
+        public VectorNode(Node[] elems, Node metaNode) { this.elems = elems; this.metaNode = metaNode; }
         @Override
         public Object eval(Object[] frame) {
             Object[] arr = new Object[elems.length];
             for (int i = 0; i < elems.length; i++) arr[i] = elems[i].eval(frame);
-            return PersistentVector.createOwning(arr);
+            PersistentVector v = PersistentVector.createOwning(arr);
+            return metaNode != null ? v.withMeta(PersistentHashMap.fromMap(metaNode.eval(frame))) : v;
         }
     }
 
     public static final class MapNode extends Node {
         public final Node[] kvs;
-        public MapNode(Node[] kvs) { this.kvs = kvs; }
+        public final Node metaNode;
+        public MapNode(Node[] kvs) { this(kvs, null); }
+        public MapNode(Node[] kvs, Node metaNode) { this.kvs = kvs; this.metaNode = metaNode; }
         @Override
         public Object eval(Object[] frame) {
             Object[] arr = new Object[kvs.length];
             for (int i = 0; i < kvs.length; i++) arr[i] = kvs[i].eval(frame);
-            return RT.mapUniqueKeys(arr);
+            IPersistentMap m = RT.mapUniqueKeys(arr);
+            return (metaNode != null && m instanceof IObj io)
+                    ? io.withMeta(PersistentHashMap.fromMap(metaNode.eval(frame))) : m;
         }
     }
 
     public static final class SetNode extends Node {
         public final Node[] elems;
-        public SetNode(Node[] elems) { this.elems = elems; }
+        public final Node metaNode;
+        public SetNode(Node[] elems) { this(elems, null); }
+        public SetNode(Node[] elems, Node metaNode) { this.elems = elems; this.metaNode = metaNode; }
         @Override
         public Object eval(Object[] frame) {
             Object[] arr = new Object[elems.length];
             for (int i = 0; i < elems.length; i++) arr[i] = elems[i].eval(frame);
-            return PersistentHashSet.create(arr);
+            PersistentHashSet s = PersistentHashSet.create(arr);
+            return metaNode != null ? s.withMeta(PersistentHashMap.fromMap(metaNode.eval(frame))) : s;
         }
     }
 

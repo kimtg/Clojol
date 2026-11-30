@@ -2903,13 +2903,12 @@
     (is (ifn? #{1 2})))
 
   (testing "2.3 Reader, Compiler, 1.12 Interop, Special Forms, Namespaces"
-    ;; List position metadata (:line :column :end-line :end-column)
+    ;; List position metadata (:line :column) matching Clojure 1.12 LispReader
     (let [form (read-string "  (a\n   b)")
           m (meta form)]
       (is (= 1 (:line m)))
       (is (= 3 (:column m)))
-      (is (= 2 (:end-line m)))
-      (is (= 6 (:end-column m))))
+      (is (= {:line 1 :column 3} m)))
     ;; Syntax-quote preserves metadata on collections & symbols
     (let [v `^:tagged [1 ~(+ 1 1)]
           s `^{:my-k 7} foo]

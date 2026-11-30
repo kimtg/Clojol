@@ -1135,7 +1135,7 @@ public final class RT {
         }
         if (printMeta && x instanceof IMeta im && im.meta() != null && !im.meta().isEmpty()) {
             sb.append('^');
-            printDepth(im.meta(), sb, true, printMeta, maxLen, maxLevel, level);
+            printDepth(PersistentHashMap.orderedView(im.meta()), sb, true, printMeta, maxLen, maxLevel, level);
             sb.append(' ');
         }
         if (x instanceof String s) {
@@ -1345,6 +1345,22 @@ public final class RT {
         if (x instanceof Date dt) {
             if (readably) sb.append("#inst \"").append(dt.toInstant().toString()).append('"');
             else sb.append(dt.toString());
+            return;
+        }
+        if (x instanceof Calendar cal) {
+            int year = cal.get(Calendar.YEAR);
+            int month = cal.get(Calendar.MONTH) + 1;
+            int day = cal.get(Calendar.DAY_OF_MONTH);
+            int hour = cal.get(Calendar.HOUR_OF_DAY);
+            int min = cal.get(Calendar.MINUTE);
+            int sec = cal.get(Calendar.SECOND);
+            int ms = cal.get(Calendar.MILLISECOND);
+            int offsetMin = cal.getTimeZone().getOffset(cal.getTimeInMillis()) / 60000;
+            char sign = offsetMin < 0 ? '-' : '+';
+            int absMin = Math.abs(offsetMin);
+            sb.append(String.format(Locale.ROOT,
+                    "#inst \"%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02d:%02d\"",
+                    year, month, day, hour, min, sec, ms, sign, absMin / 60, absMin % 60));
             return;
         }
         if (x instanceof Class<?> c) {

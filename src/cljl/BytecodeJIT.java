@@ -316,15 +316,15 @@ public final class BytecodeJIT {
         }
         if (n instanceof VectorNode vn) {
             for (Node e : vn.elems) if (!canCompileNode(e, false)) return false;
-            return true;
+            return vn.metaNode == null || canCompileNode(vn.metaNode, false);
         }
         if (n instanceof MapNode mn) {
             for (Node e : mn.kvs) if (!canCompileNode(e, false)) return false;
-            return true;
+            return mn.metaNode == null || canCompileNode(mn.metaNode, false);
         }
         if (n instanceof SetNode sn) {
             for (Node e : sn.elems) if (!canCompileNode(e, false)) return false;
-            return true;
+            return sn.metaNode == null || canCompileNode(sn.metaNode, false);
         }
         if (n instanceof DefNode dn) return canCompileNode(dn.init, false) && (dn.metaNode == null || canCompileNode(dn.metaNode, false));
         if (n instanceof DefMacroNode dm) return canCompileNode(dm.fnNode, false);
@@ -6359,18 +6359,40 @@ public final class BytecodeJIT {
                 emitObjectArray(vn.elems);
                 invokestatic("cljl/lang/PersistentVector", "createOwning",
                         "([Ljava/lang/Object;)Lcljl/lang/PersistentVector;", 1, 1);
+                if (vn.metaNode != null) {
+                    emitBoxed(vn.metaNode);
+                    invokestatic("cljl/lang/PersistentHashMap", "fromMap",
+                            "(Ljava/lang/Object;)Lcljl/lang/PersistentHashMap;", 1, 1);
+                    invokevirtual("cljl/lang/PersistentVector", "withMeta",
+                            "(Lcljl/lang/PersistentHashMap;)Lcljl/lang/PersistentVector;", 2, 1);
+                }
                 return false;
             }
             if (node instanceof MapNode mn) {
                 emitObjectArray(mn.kvs);
                 invokestatic("cljl/RT", "mapUniqueKeys",
                         "([Ljava/lang/Object;)Lcljl/lang/IPersistentMap;", 1, 1);
+                if (mn.metaNode != null) {
+                    checkcast("cljl/lang/IObj");
+                    emitBoxed(mn.metaNode);
+                    invokestatic("cljl/lang/PersistentHashMap", "fromMap",
+                            "(Ljava/lang/Object;)Lcljl/lang/PersistentHashMap;", 1, 1);
+                    invokeinterface("cljl/lang/IObj", "withMeta",
+                            "(Lcljl/lang/PersistentHashMap;)Lcljl/lang/IObj;", 2, 1);
+                }
                 return false;
             }
             if (node instanceof SetNode sn) {
                 emitObjectArray(sn.elems);
                 invokestatic("cljl/lang/PersistentHashSet", "create",
                         "([Ljava/lang/Object;)Lcljl/lang/PersistentHashSet;", 1, 1);
+                if (sn.metaNode != null) {
+                    emitBoxed(sn.metaNode);
+                    invokestatic("cljl/lang/PersistentHashMap", "fromMap",
+                            "(Ljava/lang/Object;)Lcljl/lang/PersistentHashMap;", 1, 1);
+                    invokevirtual("cljl/lang/PersistentHashSet", "withMeta",
+                            "(Lcljl/lang/PersistentHashMap;)Lcljl/lang/PersistentHashSet;", 2, 1);
+                }
                 return false;
             }
             if (node instanceof FnNode fn) {

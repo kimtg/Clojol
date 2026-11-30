@@ -100,10 +100,52 @@ public final class PersistentHashMap extends clojure.lang.PersistentHashMap
         return t.persistent();
     }
 
+    private static final java.lang.ref.ReferenceQueue<PersistentHashMap> ORDER_QUEUE = new java.lang.ref.ReferenceQueue<>();
+    private static final java.util.concurrent.ConcurrentHashMap<OrderKey, PersistentArrayMap> META_ORDER =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class OrderKey extends java.lang.ref.WeakReference<PersistentHashMap> {
+        final int idHash;
+        OrderKey(PersistentHashMap m, java.lang.ref.ReferenceQueue<PersistentHashMap> q) {
+            super(m, q);
+            this.idHash = System.identityHashCode(m);
+        }
+        @Override public int hashCode() { return idHash; }
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof OrderKey ok)) return false;
+            PersistentHashMap a = get();
+            return a != null && a == ok.get();
+        }
+    }
+
+    private static void expungeOrderKeys() {
+        java.lang.ref.Reference<?> ref;
+        while ((ref = ORDER_QUEUE.poll()) != null) {
+            META_ORDER.remove(ref);
+        }
+    }
+
+    public static void recordMetaOrder(PersistentHashMap phm, PersistentArrayMap pam) {
+        if (phm == null || pam == null || pam.count() <= 1) return;
+        expungeOrderKeys();
+        META_ORDER.put(new OrderKey(phm, ORDER_QUEUE), pam);
+    }
+
+    public static IPersistentMap orderedView(PersistentHashMap phm) {
+        if (phm == null || phm.count <= 1) return phm;
+        PersistentArrayMap pam = META_ORDER.get(new OrderKey(phm, null));
+        return pam != null ? pam : phm;
+    }
+
     public static PersistentHashMap fromMap(Object m) {
         if (m == null) return null;
         if (m instanceof PersistentHashMap phm) return phm;
-        if (m instanceof PersistentArrayMap pam) return pam.toHashMap();
+        if (m instanceof PersistentArrayMap pam) {
+            PersistentHashMap phm = pam.toHashMap();
+            if (pam.count() > 1) recordMetaOrder(phm, pam);
+            return phm;
+        }
         if (m instanceof Map<?, ?> map) return createFromMap(map);
         if (m instanceof clojure.lang.IPersistentMap pm) {
             TransientHashMap t = EMPTY.asTransient();

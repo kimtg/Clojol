@@ -95,7 +95,7 @@ public final class StdLib {
                 (s, re) -> PersistentVector.createOwning((Object[]) ((Pattern) re).split(s.toString())),
                 (s, re, limit) -> PersistentVector.createOwning((Object[]) ((Pattern) re).split(s.toString(), (int) Numbers.toLong(limit)))));
         ns.intern("split-lines", Fn.of1("split-lines", s ->
-                PersistentVector.createOwning((Object[]) s.toString().split("\\r?\\n", -1))));
+                PersistentVector.createOwning((Object[]) s.toString().split("\\r?\\n"))));
         ns.intern("replace", Fn.of3("replace", (s, match, replacement) -> {
             String str = s.toString();
             if (match instanceof Character c && replacement instanceof Character rc) {
