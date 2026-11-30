@@ -726,7 +726,7 @@ public final class Core {
     }
 
     private static ISeq repeatInfSeq(Object x) {
-        return new LazySeq(Fn.of0("repeat", () -> new Cons(x, repeatInfSeq(x))));
+        return new LazySeq.InfiniteLazySeq(Fn.of0("repeat", () -> new Cons(x, repeatInfSeq(x))));
     }
 
     private static ISeq repeatNSeq(long n, Object x) {
@@ -735,7 +735,7 @@ public final class Core {
     }
 
     private static ISeq repeatedlyInfSeq(Fn f) {
-        return new LazySeq(Fn.of0("repeatedly", () -> new Cons(f.invoke(), repeatedlyInfSeq(f))));
+        return new LazySeq.InfiniteLazySeq(Fn.of0("repeatedly", () -> new Cons(f.invoke(), repeatedlyInfSeq(f))));
     }
 
     private static ISeq repeatedlyNSeq(long n, Fn f) {
@@ -744,11 +744,11 @@ public final class Core {
     }
 
     private static ISeq iterateSeq(Fn f, Object x) {
-        return new LazySeq(Fn.of0("iterate", () -> new Cons(x, iterateSeq(f, f.invoke(x)))));
+        return new LazySeq.InfiniteLazySeq(Fn.of0("iterate", () -> new Cons(x, iterateSeq(f, f.invoke(x)))));
     }
 
     private static ISeq cycleSeq(ISeq orig, ISeq cur) {
-        return new LazySeq(Fn.of0("cycle", () -> {
+        return new LazySeq.InfiniteLazySeq(Fn.of0("cycle", () -> {
             ISeq s = cur.seq();
             if (s == null) s = orig.seq();
             ISeq nxt = s.next();
@@ -2200,7 +2200,20 @@ public final class Core {
         def(ns, "alias", new CoreFn2(80, "alias"));
         def(ns, "resolve", new CoreFn12(136, 85, "resolve"));
         def(ns, "refer", new CoreFnV(62, "refer"));
-        def(ns, "import", new CoreFnV(63, "import"));
+        def(ns, "import*", new CoreFnV(63, "import*"));
+        defMacro(ns, "import", Fn.ofVarargs("import", importSpecs -> {
+            List<Object> call = new ArrayList<>(importSpecs.length + 1);
+            call.add(Symbol.intern("clojure.core", "import*"));
+            Symbol qSym = Symbol.intern("quote");
+            for (Object spec : importSpecs) {
+                if (spec instanceof ISeq sq && qSym.equals(sq.first()) && sq.next() != null) {
+                    call.add(spec);
+                } else {
+                    call.add(PersistentList.createFromArray(qSym, spec));
+                }
+            }
+            return PersistentList.create(call);
+        }));
 
         def(ns, "require", new CoreFnV(64, "require"));
         def(ns, "use", new CoreFnV(65, "use"));
@@ -2407,7 +2420,7 @@ public final class Core {
                 }
             }
             if (asAliasOnly != null && !hasNonAliasOnlyOpt && !isUse) {
-                Namespace aliasTarget = Namespace.createAliasNamespace(libSym);
+                Namespace aliasTarget = Namespace.findOrCreate(libSym);
                 RT.currentNS().addAlias(asAliasOnly, aliasTarget);
                 return;
             }
@@ -2659,11 +2672,10 @@ public final class Core {
     }
 
     public static clojure.lang.ExceptionInfo createExInfo(Object msg, Object data, Throwable cause) {
-        if (data == null) {
-            throw new IllegalArgumentException("Additional data must be non-nil.");
-        }
         clojure.lang.IPersistentMap map;
-        if (data instanceof clojure.lang.IPersistentMap pm) {
+        if (data == null) {
+            map = PersistentArrayMap.EMPTY;
+        } else if (data instanceof clojure.lang.IPersistentMap pm) {
             map = pm;
         } else if (data instanceof Map<?, ?> m) {
             map = PersistentHashMap.createFromMap(m);
@@ -2671,6 +2683,42 @@ public final class Core {
             throw new IllegalArgumentException("Additional data must be a map: " + data.getClass().getName());
         }
         return new clojure.lang.ExceptionInfo(msg != null ? msg.toString() : null, map, cause);
+    }
+
+    private static final class ConstantlyFn extends Fn.NamedFn implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        private final Object val;
+
+        ConstantlyFn(Object val) {
+            super("constantly");
+            this.val = val;
+        }
+
+        private static final class SerializedConstantly implements java.io.Serializable {
+            private static final long serialVersionUID = 1L;
+            final Object val;
+            SerializedConstantly(Object val) { this.val = val; }
+            private Object readResolve() throws java.io.ObjectStreamException {
+                if (!Boolean.getBoolean("clojure.serializable.fns")) {
+                    throw new java.io.NotSerializableException(ConstantlyFn.class.getName());
+                }
+                return new ConstantlyFn(val);
+            }
+        }
+
+        private Object writeReplace() throws java.io.ObjectStreamException {
+            if (!Boolean.getBoolean("clojure.serializable.fns")) {
+                throw new java.io.NotSerializableException(getClass().getName());
+            }
+            return new SerializedConstantly(val);
+        }
+
+        @Override public Object invoke() { return val; }
+        @Override public Object invoke(Object a) { return val; }
+        @Override public Object invoke(Object a, Object b) { return val; }
+        @Override public Object invoke(Object a, Object b, Object c) { return val; }
+        @Override public Object invoke(Object a, Object b, Object c, Object d) { return val; }
+        @Override public Object invokeVarargs(Object[] args) { return val; }
     }
 
     public static class ExceptionInfo extends clojure.lang.ExceptionInfo {
@@ -2803,7 +2851,7 @@ public final class Core {
 
         defMacro(ns, "with-in-str", new CoreFnV(114, "with-in-str"));
 
-        defMacro(ns, "with-open", new CoreFnV(115, "with-open"));
+        ns.internRawMacro("with-open", new CoreFnV(115, "with-open"));
 
         defMacro(ns, "time", new CoreFn1(167, "time"));
 
@@ -3568,7 +3616,7 @@ public final class Core {
             }
             case 110: { Object s = _a; return (Reader.readString((String) s)); }
             case 111: { Object x = _a; return (x); }
-            case 112: { Object x = _a; return (Fn.ofVarargs("constantly", args -> x)); }
+            case 112: { Object x = _a; return new ConstantlyFn(x); }
             case 113: {
                 Object f = _a;
             Fn fn = (Fn) f;
@@ -4907,7 +4955,10 @@ public final class Core {
             Namespace cur = RT.currentNS();
             Class<?> last = null;
             for (Object spec : args) {
-                if (spec instanceof Symbol s) {
+                if (spec instanceof Class<?> c) {
+                    cur.importClass(c);
+                    last = c;
+                } else if (spec instanceof Symbol s) {
                     Class<?> c = Interop.findClass(s.name);
                     if (c == null) throw RT.sneakyThrow(new ClassNotFoundException(s.name));
                     int dot = s.name.lastIndexOf('.');
@@ -5624,24 +5675,30 @@ public final class Core {
             }
             case 115: {
                 Object[] args = _args;
-            PersistentVector bindings = (PersistentVector) args[0];
+            Object formHead = (args.length > 0 && args[0] instanceof ISeq fseq) ? fseq.first() : Symbol.intern("with-open");
+            if (args.length < 3) {
+                throw new IllegalArgumentException(formHead + " requires a vector for its binding");
+            }
+            if (!(args[2] instanceof PersistentVector bindings)) {
+                throw new IllegalArgumentException(formHead + " requires a vector for its binding");
+            }
             if (bindings.count() == 0) {
                 List<Object> body = new ArrayList<>();
                 body.add(doSym);
-                for (int i = 1; i < args.length; i++) body.add(args[i]);
+                for (int i = 3; i < args.length; i++) body.add(args[i]);
                 return PersistentList.create(body);
             }
             if ((bindings.count() & 1) != 0) {
-                throw new IllegalArgumentException("with-open requires an even number of forms in binding vector");
+                throw new IllegalArgumentException(formHead + " requires an even number of forms in binding vector");
             }
             Object sym = bindings.nth(0);
             Object init = bindings.nth(1);
             List<Object> restBindings = new ArrayList<>();
             for (int i = 2; i < bindings.count(); i++) restBindings.add(bindings.nth(i));
             List<Object> inner = new ArrayList<>();
-            inner.add(Symbol.intern("with-open"));
+            inner.add(Symbol.intern("clojure.core", "with-open"));
             inner.add(PersistentVector.create(restBindings));
-            for (int i = 1; i < args.length; i++) inner.add(args[i]);
+            for (int i = 3; i < args.length; i++) inner.add(args[i]);
             return PersistentList.createFromArray(letStar,
                     PersistentVector.createOwning(sym, init),
                     PersistentList.createFromArray(Symbol.intern("try"),

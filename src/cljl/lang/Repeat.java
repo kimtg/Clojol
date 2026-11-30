@@ -19,6 +19,13 @@ public final class Repeat extends ASeq implements IReduce, IDrop {
         this.val = val;
     }
 
+    private void writeObject(java.io.ObjectOutputStream out) throws java.io.IOException {
+        if (count == INFINITE) {
+            throw new java.io.NotSerializableException(getClass().getName());
+        }
+        out.defaultWriteObject();
+    }
+
     public static ISeq create(Object val) {
         return new Repeat(null, INFINITE, val);
     }

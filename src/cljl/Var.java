@@ -17,7 +17,26 @@ import java.util.concurrent.ConcurrentHashMap;
  * Clojure Var with ultra-fast root access (zero ThreadLocal overhead unless dynamic)
  * and thread-local dynamic binding frame stack.
  */
-public final class Var extends clojure.lang.Var implements IRef, IMeta, IReference, clojure.lang.Settable {
+public final class Var extends clojure.lang.Var implements IRef, IMeta, IReference, clojure.lang.Settable, java.io.Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private static final class SerializedVar implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        final Symbol nsName;
+        final Symbol sym;
+        SerializedVar(Symbol nsName, Symbol sym) {
+            this.nsName = nsName;
+            this.sym = sym;
+        }
+        private Object readResolve() {
+            return Namespace.findOrCreate(nsName).intern(sym);
+        }
+    }
+
+    private Object writeReplace() {
+        return new SerializedVar(this.ns.name, this.sym);
+    }
+
     public static final class Unbound extends clojure.lang.Var.Unbound {
         public final Var v;
 

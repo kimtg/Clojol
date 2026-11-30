@@ -52,6 +52,9 @@ setlocal enabledelayedexpansion
 endlocal
 javac --release 21 -d "%CLASSES_DIR%" @"%BUILD_DIR%\sources.txt"
 if errorlevel 1 exit /b 1
+if exist "%CLJL_HOME%\src\resources" (
+    xcopy /E /I /Y /Q "%CLJL_HOME%\src\resources\*" "%CLASSES_DIR%\" >nul
+)
 
 echo [Clojol] Packaging %JAR%...
 jar --create --file "%JAR%" --main-class cljl.Main -C "%CLASSES_DIR%" .

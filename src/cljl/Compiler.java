@@ -455,6 +455,10 @@ public final class Compiler {
                     throw new clojure.lang.ArityException(ae.actual - 2, fqName, ae.getCause());
                 }
                 throw ae;
+            } catch (CompilerException ce) {
+                throw ce;
+            } catch (Throwable t) {
+                throw new CompilerException(String.valueOf(RT.FILE.get()), formLine(form), t);
             }
         }
 
@@ -1150,6 +1154,7 @@ public final class Compiler {
                         Class<?>[] paramTags = extractParamTags(sym, cur);
                         Node[] argNodes = compileArgs(args, scope);
                         if ("new".equals(sym.name)) {
+                            if (paramTags == null) checkCtorReflection(cls, args, argNodes, scope);
                             return new NewNode(cls, argNodes, paramTags);
                         }
                         if (sym.name.startsWith(".") && sym.name.length() > 1) {
@@ -1162,6 +1167,7 @@ public final class Compiler {
                                     : Arrays.copyOfRange(argNodes, 1, argNodes.length);
                             return new InstanceMethodNode(targetNode, sym.name.substring(1), restArgs, cls, paramTags);
                         }
+                        if (paramTags == null) checkStaticMethodReflection(cls, sym.name, args, argNodes, scope);
                         return createStaticMethodNode(cls, sym.name, argNodes, paramTags);
                     }
                 }
@@ -2116,7 +2122,9 @@ public final class Compiler {
         } else {
             throw new IllegalArgumentException("new requires a Class symbol" + locSuffix());
         }
-        Node[] argNodes = compileArgs(args.next(), scope);
+        ISeq argForms = args.next();
+        Node[] argNodes = compileArgs(argForms, scope);
+        checkCtorReflection(cls, argForms, argNodes, scope);
         return new NewNode(cls, argNodes);
     }
 
@@ -2162,6 +2170,7 @@ public final class Compiler {
                     if (isField && argNodes.length == 0) {
                         return new StaticFieldNode(cls, memberName);
                     }
+                    if (paramTags == null) checkStaticMethodReflection(cls, memberName, argForms, argNodes, scope);
                     return createStaticMethodNode(cls, memberName, argNodes, paramTags);
                 }
             }
@@ -2169,13 +2178,191 @@ public final class Compiler {
 
         Node targetNode = compile(targetForm, scope, false);
         Class<?> hintedTarget = resolveTargetHintClass(targetForm, targetNode, scope);
-        if (hintedTarget == null && paramTags == null) {
-            warnReflection((isField ? "reference to field " : "call to method ") + memberName + " can't be resolved (target class is unknown).");
+        if (paramTags == null && RT.truthy(RT.WARN_ON_REFLECTION.get())) {
+            boolean isZeroArgMember = argNodes.length == 0 && !(memberPart instanceof ISeq);
+            if (isField || isZeroArgMember) {
+                if (hintedTarget == null) {
+                    warnReflection("reference to field " + memberName + " can't be resolved.");
+                } else if (!hasPublicInstanceField(hintedTarget, memberName)
+                        && (isField || !hasPublicZeroArgInstanceMethod(hintedTarget, memberName))) {
+                    warnReflection("reference to field " + memberName + " on " + hintedTarget.getName() + " can't be resolved.");
+                }
+            } else {
+                if (hintedTarget == null) {
+                    warnReflection("call to method " + memberName + " can't be resolved (target class is unknown).");
+                } else {
+                    checkInstanceMethodReflection(hintedTarget, memberName, argForms, argNodes, scope);
+                }
+            }
         }
         if (isField && argNodes.length == 0) {
             return new InstanceFieldNode(targetNode, memberName);
         }
         return new InstanceMethodNode(targetNode, memberName, argNodes, null, paramTags);
+    }
+
+    private static Class<?>[] resolveArgHintClasses(ISeq argForms, Node[] argNodes, Scope scope) {
+        Class<?>[] types = new Class<?>[argNodes.length];
+        ISeq it = argForms;
+        for (int i = 0; i < argNodes.length; i++) {
+            Object af = it != null ? it.first() : null;
+            if (it != null) it = it.next();
+            types[i] = resolveTargetHintClass(af, argNodes[i], scope);
+        }
+        return types;
+    }
+
+    private static String formatArgTypes(Class<?>[] types) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(types[i] != null ? types[i].getName() : "unknown");
+        }
+        return sb.toString();
+    }
+
+    private static boolean isParamCompatible(Class<?> param, Class<?> arg) {
+        if (arg == null) return false;
+        if (param.isAssignableFrom(arg)) return true;
+        if (param.isPrimitive()) {
+            if (param == long.class && (arg == Long.class || arg == Integer.class || arg == Short.class || arg == Byte.class || arg == long.class || arg == int.class)) return true;
+            if (param == int.class && (arg == Integer.class || arg == Long.class || arg == Short.class || arg == Byte.class || arg == int.class || arg == long.class)) return true;
+            if (param == double.class && (arg == Double.class || arg == Float.class || arg == Long.class || arg == Integer.class || arg == double.class || arg == float.class)) return true;
+            if (param == float.class && (arg == Float.class || arg == Double.class || arg == float.class || arg == double.class)) return true;
+            if (param == boolean.class && (arg == Boolean.class || arg == boolean.class)) return true;
+            if (param == char.class && (arg == Character.class || arg == char.class)) return true;
+            if (param == short.class && (arg == Short.class || arg == Integer.class || arg == Long.class || arg == short.class)) return true;
+            if (param == byte.class && (arg == Byte.class || arg == Integer.class || arg == Long.class || arg == byte.class)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasPublicInstanceField(Class<?> cls, String name) {
+        try {
+            java.lang.reflect.Field f = cls.getField(name);
+            return !java.lang.reflect.Modifier.isStatic(f.getModifiers());
+        } catch (NoSuchFieldException e) {
+            return false;
+        }
+    }
+
+    private static boolean hasPublicZeroArgInstanceMethod(Class<?> cls, String name) {
+        for (java.lang.reflect.Method m : cls.getMethods()) {
+            if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                    && m.getName().equals(name)
+                    && m.getParameterCount() == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void checkInstanceMethodReflection(Class<?> cls, String name, ISeq argForms, Node[] argNodes, Scope scope) {
+        if (!RT.truthy(RT.WARN_ON_REFLECTION.get())) return;
+        int arity = argNodes.length;
+        List<java.lang.reflect.Method> candidates = new ArrayList<>();
+        for (java.lang.reflect.Method m : cls.getMethods()) {
+            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) || !m.getName().equals(name)) continue;
+            if (m.getParameterCount() == arity) candidates.add(m);
+        }
+        if (candidates.isEmpty()) {
+            warnReflection("call to method " + name + " on " + cls.getName() + " can't be resolved (no such method).");
+            return;
+        }
+        Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
+        if (arity == 0 && candidates.size() == 1) return;
+        int matched = 0;
+        for (java.lang.reflect.Method m : candidates) {
+            Class<?>[] pts = m.getParameterTypes();
+            boolean ok = true;
+            for (int i = 0; i < arity; i++) {
+                if (argTypes[i] == null) {
+                    if (candidates.size() > 1) { ok = false; break; }
+                } else if (!isParamCompatible(pts[i], argTypes[i])) {
+                    ok = false; break;
+                }
+            }
+            if (ok) matched++;
+        }
+        if (matched == 1) return;
+        // Deduplicate bridge/covariant return overrides with identical parameter types
+        if (matched > 1) {
+            Set<List<Class<?>>> sigs = new HashSet<>();
+            for (java.lang.reflect.Method m : candidates) {
+                Class<?>[] pts = m.getParameterTypes();
+                boolean ok = true;
+                for (int i = 0; i < arity; i++) {
+                    if (argTypes[i] == null || !isParamCompatible(pts[i], argTypes[i])) { ok = false; break; }
+                }
+                if (ok) sigs.add(Arrays.asList(pts));
+            }
+            if (sigs.size() == 1) return;
+        }
+        warnReflection("call to method " + name + " on " + cls.getName()
+                + " can't be resolved (argument types: " + formatArgTypes(argTypes) + ").");
+    }
+
+    private static void checkStaticMethodReflection(Class<?> cls, String name, ISeq argForms, Node[] argNodes, Scope scope) {
+        if (!RT.truthy(RT.WARN_ON_REFLECTION.get())) return;
+        int arity = argNodes.length;
+        List<java.lang.reflect.Method> candidates = new ArrayList<>();
+        for (java.lang.reflect.Method m : cls.getMethods()) {
+            if (!java.lang.reflect.Modifier.isStatic(m.getModifiers()) || !m.getName().equals(name)) continue;
+            if (m.getParameterCount() == arity) candidates.add(m);
+        }
+        if (candidates.isEmpty()) {
+            warnReflection("call to static method " + name + " on " + cls.getName() + " can't be resolved (no such method).");
+            return;
+        }
+        Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
+        if (arity == 0 && candidates.size() == 1) return;
+        int matched = 0;
+        for (java.lang.reflect.Method m : candidates) {
+            Class<?>[] pts = m.getParameterTypes();
+            boolean ok = true;
+            for (int i = 0; i < arity; i++) {
+                if (argTypes[i] == null) {
+                    if (candidates.size() > 1) { ok = false; break; }
+                } else if (!isParamCompatible(pts[i], argTypes[i])) {
+                    ok = false; break;
+                }
+            }
+            if (ok) matched++;
+        }
+        if (matched == 1) return;
+        warnReflection("call to static method " + name + " on " + cls.getName()
+                + " can't be resolved (argument types: " + formatArgTypes(argTypes) + ").");
+    }
+
+    private static void checkCtorReflection(Class<?> cls, ISeq argForms, Node[] argNodes, Scope scope) {
+        if (!RT.truthy(RT.WARN_ON_REFLECTION.get())) return;
+        int arity = argNodes.length;
+        List<java.lang.reflect.Constructor<?>> candidates = new ArrayList<>();
+        for (java.lang.reflect.Constructor<?> c : cls.getConstructors()) {
+            if (c.getParameterCount() == arity) candidates.add(c);
+        }
+        if (candidates.isEmpty()) {
+            warnReflection("call to " + cls.getName() + " ctor can't be resolved.");
+            return;
+        }
+        if (arity == 0 && candidates.size() == 1) return;
+        Class<?>[] argTypes = resolveArgHintClasses(argForms, argNodes, scope);
+        int matched = 0;
+        for (java.lang.reflect.Constructor<?> c : candidates) {
+            Class<?>[] pts = c.getParameterTypes();
+            boolean ok = true;
+            for (int i = 0; i < arity; i++) {
+                if (argTypes[i] == null) {
+                    if (candidates.size() > 1) { ok = false; break; }
+                } else if (!isParamCompatible(pts[i], argTypes[i])) {
+                    ok = false; break;
+                }
+            }
+            if (ok) matched++;
+        }
+        if (matched != 1) {
+            warnReflection("call to " + cls.getName() + " ctor can't be resolved.");
+        }
     }
 
     private static Class<?> resolveTargetHintClass(Object targetForm, Node targetNode, Scope scope) {
@@ -3008,8 +3195,47 @@ public final class Compiler {
         }
     }
 
-    public static final class CompiledFn extends Fn implements clojure.lang.Fn, IObj {
+    public static final class CompiledFn extends Fn implements clojure.lang.Fn, IObj, java.io.Serializable {
+        private static final long serialVersionUID = 1L;
         private static final int JIT_THRESHOLD = 16;
+        private static final AtomicInteger SERIAL_ID_GEN__ = new AtomicInteger(0);
+        private static final ConcurrentHashMap<Integer, CompiledFn> SERIAL_TEMPLATES__ = new ConcurrentHashMap<>();
+
+        private static final class SerializedCompiledFn implements java.io.Serializable {
+            private static final long serialVersionUID = 1L;
+            final int templateId;
+            final Object[][] captured;
+            final PersistentHashMap meta;
+
+            SerializedCompiledFn(int templateId, Object[][] captured, PersistentHashMap meta) {
+                this.templateId = templateId;
+                this.captured = captured;
+                this.meta = meta;
+            }
+
+            private Object readResolve() throws java.io.ObjectStreamException {
+                if (!Boolean.getBoolean("clojure.serializable.fns")) {
+                    throw new java.io.NotSerializableException(CompiledFn.class.getName());
+                }
+                CompiledFn tpl = SERIAL_TEMPLATES__.get(templateId);
+                if (tpl == null) {
+                    throw new java.io.InvalidObjectException("Unknown serialized fn template: " + templateId);
+                }
+                CompiledFn copy = new CompiledFn(tpl.name__, tpl.isNamed__, tpl.fixedMethods__,
+                        tpl.variadicMethod__, captured, meta, tpl.sourceFile__);
+                if (tpl.ownerVar__ != null) copy.setOwnerVar(tpl.ownerVar__);
+                return copy;
+            }
+        }
+
+        private Object writeReplace() throws java.io.ObjectStreamException {
+            if (!Boolean.getBoolean("clojure.serializable.fns")) {
+                throw new java.io.NotSerializableException(getClass().getName());
+            }
+            int id = SERIAL_ID_GEN__.incrementAndGet();
+            SERIAL_TEMPLATES__.put(id, this);
+            return new SerializedCompiledFn(id, captured, __meta);
+        }
 
         private final String name__;
         private final boolean isNamed__;

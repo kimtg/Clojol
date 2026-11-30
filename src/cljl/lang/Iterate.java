@@ -21,6 +21,10 @@ public final class Iterate extends ASeq implements IReduce, IDrop, IPending {
         this.seed = seed;
     }
 
+    private void writeObject(java.io.ObjectOutputStream out) throws java.io.IOException {
+        throw new java.io.NotSerializableException(getClass().getName());
+    }
+
     public static ISeq create(Fn f, Object seed) {
         return new Iterate(null, f, null, seed);
     }

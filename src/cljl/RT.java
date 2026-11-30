@@ -453,7 +453,7 @@ public final class RT {
 
     public static ISeq iteratorSeq(Iterator<?> iter) {
         if (iter == null || !iter.hasNext()) return null;
-        return new LazySeq(new Fn() {
+        return new LazySeq.InfiniteLazySeq(new Fn() {
             @Override
             public Object invoke() {
                 if (!iter.hasNext()) return null;

@@ -13,26 +13,33 @@ public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
         Map<Object, Object>, Iterable<Map.Entry<Object, Object>>, java.io.Serializable {
     private static final long serialVersionUID = 1L;
 
-    private static Comparator<Object> _defaultComp;
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    public static Comparator<Object> defaultComparator() {
-        Comparator<Object> c = _defaultComp;
-        if (c == null) {
-            c = (Comparator<Object> & java.io.Serializable) (k1, k2) -> {
-                if (k1 == k2) return 0;
-                if (k1 == null) return -1;
-                if (k2 == null) return 1;
-                if (k1 instanceof Number n1 && k2 instanceof Number n2) {
-                    return Numbers.compare(n1, n2);
-                }
-                return ((Comparable) k1).compareTo(k2);
-            };
-            _defaultComp = c;
+    public static final class DefaultComparator implements Comparator<Object>, java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        public static final DefaultComparator INSTANCE = new DefaultComparator();
+        private DefaultComparator() {}
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        @Override
+        public int compare(Object k1, Object k2) {
+            if (k1 == k2) return 0;
+            if (k1 == null) return -1;
+            if (k2 == null) return 1;
+            if (k1 instanceof Number n1 && k2 instanceof Number n2) {
+                return Numbers.compare(n1, n2);
+            }
+            return ((Comparable) k1).compareTo(k2);
         }
-        return c;
+
+        private Object readResolve() {
+            return INSTANCE;
+        }
     }
 
-    public static final Comparator<Object> DEFAULT_COMPARATOR = defaultComparator();
+    public static Comparator<Object> defaultComparator() {
+        return DefaultComparator.INSTANCE;
+    }
+
+    public static final Comparator<Object> DEFAULT_COMPARATOR = DefaultComparator.INSTANCE;
 
     private static PersistentTreeMap _empty;
     public static PersistentTreeMap emptyInstance() {

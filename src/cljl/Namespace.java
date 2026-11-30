@@ -9,7 +9,20 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-public final class Namespace extends clojure.lang.Namespace implements IMeta, IReference {
+public final class Namespace extends clojure.lang.Namespace implements IMeta, IReference, java.io.Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private static final class SerializedNamespace implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        final Symbol name;
+        SerializedNamespace(Symbol name) { this.name = name; }
+        private Object readResolve() { return Namespace.findOrCreate(name); }
+    }
+
+    private Object writeReplace() {
+        return new SerializedNamespace(this.name);
+    }
+
     public interface LazyLoader {
         boolean loadSymbol(Symbol sym);
         void loadAll();
@@ -232,6 +245,19 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
         return NAMESPACES.values();
     }
 
+    private static void printErrLine(String msg) {
+        try {
+            Object errObj = RT.ERR != null ? RT.ERR.get() : null;
+            if (errObj instanceof java.io.Writer w) {
+                w.write(msg);
+                w.write('\n');
+                w.flush();
+            } else {
+                System.err.println(msg);
+            }
+        } catch (java.io.IOException ignored) {}
+    }
+
     public Var intern(Symbol sym) {
         if (sym.ns != null) {
             throw new IllegalArgumentException("Can't intern namespace-qualified symbol: " + sym);
@@ -241,6 +267,7 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
         if (ll != null && !mappings.containsKey(key)) {
             ll.loadSymbol(key);
         }
+        Object prevMapped = getMapping(key);
         Set<Symbol> excl = this.virtualExcluded;
         if (excl != null) {
             excl.remove(key);
@@ -255,6 +282,10 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
                 Object prev = mappings.putIfAbsent(key, created);
                 if (prev == null) {
                     v = created;
+                    if (prevMapped instanceof Var pv && pv.ns != this) {
+                        printErrLine("WARNING: " + key + " already refers to: " + pv
+                                + " in namespace: " + this.name + ", being replaced by: " + created);
+                    }
                 } else if (prev instanceof Var pv && pv.ns == this) {
                     v = pv;
                 }
@@ -262,6 +293,10 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
                 Var created = new Var(this, key);
                 if (mappings.replace(key, existing, created)) {
                     v = created;
+                    if (existing instanceof Var pv && pv.ns != this) {
+                        printErrLine("WARNING: " + key + " already refers to: " + pv
+                                + " in namespace: " + this.name + ", being replaced by: " + created);
+                    }
                 }
             }
         }
@@ -285,13 +320,34 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
         return v;
     }
 
+    public Var internRawMacro(String name, Fn fn) {
+        Var v = intern(Symbol.intern(name));
+        v.bindRoot(fn);
+        v.setMacro();
+        return v;
+    }
+
     public Var refer(Symbol sym, Var var) {
         Symbol key = sym.withMeta(null);
-        Object existing = mappings.get(key);
-        if (existing instanceof Var ev && ev != var && ev.ns != RT.CLOJURE_NS) {
-            throw new IllegalStateException(key + " already refers to: " + existing + " in namespace: " + this.name);
+        Object existing = getMapping(key);
+        if (existing == var) {
+            Set<Symbol> excl = this.virtualExcluded;
+            if (excl != null) excl.remove(key);
+            mappings.put(key, var);
+            return var;
         }
-        if (existing instanceof Class<?>) {
+        if (existing instanceof Var ev) {
+            if (ev.ns == this && ev.sym.equals(key)) {
+                printErrLine("REJECTED: " + key + " already refers to: " + ev + " in namespace: " + this.name);
+                return ev;
+            }
+            if (ev.ns == RT.CLOJURE_NS || ev.ns == this) {
+                printErrLine("WARNING: " + key + " already refers to: " + ev
+                        + " in namespace: " + this.name + ", being replaced by: " + var);
+            } else {
+                throw new IllegalStateException(key + " already refers to: " + existing + " in namespace: " + this.name);
+            }
+        } else if (existing instanceof Class<?>) {
             throw new IllegalStateException(key + " already refers to: " + existing + " in namespace: " + this.name);
         }
         Set<Symbol> excl = this.virtualExcluded;

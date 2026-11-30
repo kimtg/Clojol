@@ -104,7 +104,7 @@ final class CoreExtrasIndex {
             // 8: Core.initNamespacesAndEval (30 vars)
             case "in-ns", "find-ns", "create-ns", "remove-ns", "all-ns" -> 8;
             case "ns-name", "ns-map", "ns-publics", "ns-aliases", "alias" -> 8;
-            case "resolve", "refer", "import", "require", "use" -> 8;
+            case "resolve", "refer", "import", "import*", "require", "use" -> 8;
             case "eval", "load-string", "load-file", "macroexpand-1", "macroexpand" -> 8;
             case "special-symbol?", "destructure", "seq-to-map-for-destructuring", "add-classpath", "unquote" -> 8;
             case "unquote-splicing", "methods", "get-method", "remove-method", "print-doc" -> 8;

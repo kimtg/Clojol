@@ -27,6 +27,9 @@ do_build() {
   mkdir -p "$CLASSES_DIR"
   find "$CLJL_HOME/src" -name '*.java' > "$BUILD_DIR/sources.txt"
   javac --release 21 -d "$CLASSES_DIR" @"$BUILD_DIR/sources.txt"
+  if [ -d "$CLJL_HOME/src/resources" ]; then
+    cp -R "$CLJL_HOME/src/resources/." "$CLASSES_DIR/"
+  fi
 
   echo "[Clojol] Packaging $JAR..."
   jar --create --file "$JAR" --main-class cljl.Main -C "$CLASSES_DIR" .

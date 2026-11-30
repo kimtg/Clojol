@@ -2978,10 +2978,10 @@
     (binding [*compiler-options* {:elide-meta [:doc]}]
       (eval '(def __m2-elided "secret doc" 123))
       (is (nil? (:doc (meta (resolve '__m2-elided))))))
-    ;; :as-alias does not pollute find-ns/all-ns, expanded DEFAULT_IMPORTS, alias conflict check
+    ;; :as-alias creates empty ns without loading (Clojure 1.12 semantics), expanded DEFAULT_IMPORTS, alias conflict check
     (eval '(require '[never.loaded.m2.ns :as-alias nlm2]))
-    (is (nil? (find-ns 'never.loaded.m2.ns)))
-    (is (not (some #(= 'never.loaded.m2.ns (ns-name %)) (all-ns))))
+    (is (some? (find-ns 'never.loaded.m2.ns)))
+    (is (nil? (resolve 'nlm2/x)))
     (is (= :never.loaded.m2.ns/x (read-string "::nlm2/x")))
     (is (= CharSequence java.lang.CharSequence))
     (is (= Appendable java.lang.Appendable))

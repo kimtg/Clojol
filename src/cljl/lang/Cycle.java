@@ -21,6 +21,10 @@ public final class Cycle extends ASeq implements IReduce, IDrop {
         this.current = current;
     }
 
+    private void writeObject(java.io.ObjectOutputStream out) throws java.io.IOException {
+        throw new java.io.NotSerializableException(getClass().getName());
+    }
+
     public static ISeq create(Object coll) {
         ISeq s = RT.seq(coll);
         if (s == null) return PersistentList.EMPTY;

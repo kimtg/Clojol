@@ -8,11 +8,65 @@ import cljl.RT;
  * Unwraps nested LazySeq instances iteratively to prevent stack overflow on deep lazy chains.
  */
 public class LazySeq extends clojure.lang.LazySeq implements IReduceInit, IPending {
-    private volatile Fn fn;
-    private Object sv;
+    private static final long serialVersionUID = 1L;
+    private transient volatile Fn fn;
+    private transient Object sv;
     private ISeq s;
     private boolean computed;
     private volatile boolean realized;
+
+    /** Infinite lazy sequence (repeat/iterate/cycle/repeatedly) that rejects Java serialization (CVE-2024-22871 / CLJ-2839). */
+    public static final class InfiniteLazySeq extends LazySeq {
+        private static final long serialVersionUID = 1L;
+
+        public InfiniteLazySeq(Fn fn) {
+            super(fn);
+        }
+
+        private InfiniteLazySeq(PersistentHashMap meta, Fn fn) {
+            super(meta, fn);
+        }
+
+        @Override
+        protected Object writeReplace() throws java.io.ObjectStreamException {
+            throw new java.io.NotSerializableException("Cannot serialize infinite sequence");
+        }
+
+        @Override
+        public LazySeq withMeta(PersistentHashMap meta) {
+            if (this.meta == meta) return this;
+            return new InfiniteLazySeq(meta, Fn.of0("lazy-meta", this::seq));
+        }
+    }
+
+    private static final class SerializedLazySeq implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        final PersistentHashMap meta;
+        final Object[] elements;
+
+        SerializedLazySeq(PersistentHashMap meta, Object[] elements) {
+            this.meta = meta;
+            this.elements = elements;
+        }
+
+        private Object readResolve() {
+            if (elements == null || elements.length == 0) {
+                return new LazySeq(meta, (ISeq) null);
+            }
+            return new LazySeq(meta, PersistentList.createFromArray(elements));
+        }
+    }
+
+    protected Object writeReplace() throws java.io.ObjectStreamException {
+        java.util.ArrayList<Object> elems = new java.util.ArrayList<>();
+        for (ISeq cur = seq(); cur != null; cur = cur.next()) {
+            if (cur instanceof InfiniteLazySeq) {
+                throw new java.io.NotSerializableException("Cannot serialize infinite sequence");
+            }
+            elems.add(cur.first());
+        }
+        return new SerializedLazySeq(meta, elems.toArray());
+    }
 
     public LazySeq(Fn fn) {
         super(null);
@@ -31,7 +85,7 @@ public class LazySeq extends clojure.lang.LazySeq implements IReduceInit, IPendi
         super(meta);
     }
 
-    private LazySeq(PersistentHashMap meta, Fn fn) {
+    protected LazySeq(PersistentHashMap meta, Fn fn) {
         super(meta);
         this.fn = fn;
     }
