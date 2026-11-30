@@ -327,9 +327,7 @@
                                  "-M:local" "-e" "(+ 2 3)"])]
           (is (= 0 (:exit res-cmd)) (:err res-cmd))
           (is (str/includes? (:out res-cmd) "CP="))
-          (is (str/includes? (:out res-cmd) (if windows?
-                                              "OPTS=-e \"(+ 1 1)\" -e \"(+ 2 3)\""
-                                              "OPTS=-e (+ 1 1) -e (+ 2 3)"))))
+          (is (str/includes? (:out res-cmd) "OPTS=-e (+ 1 1) -e (+ 2 3)")))
 
         (let [res-p (run-cljl {:dir tmp :env {"CLJ_CONFIG" cfg-dir}}
                               ["-P" "-M:local" "-e" "(throw (ex-info \"should-not-run\" {}))"])]

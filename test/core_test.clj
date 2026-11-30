@@ -3089,6 +3089,40 @@
                (defmulti __m2-mm identity :hierarchy h)
                (is (= :from-p1 (__m2-mm ::child))))))))
 
+(def ^:private windows?
+  (clojure.string/includes? (clojure.string/lower-case (System/getProperty "os.name" "")) "win"))
+
+(defn- escape-win-arg [^String s]
+  (if (neg? (.indexOf s (int \")))
+    s
+    (let [sb (StringBuilder. (+ (.length s) 8))
+          n (.length s)]
+      (loop [i 0 bs 0]
+        (if (= i n)
+          (do (dotimes [_ bs] (.append sb \\))
+              (.toString sb))
+          (let [c (.charAt s i)]
+            (cond
+              (= c \\) (recur (inc i) (inc bs))
+              (= c \") (do (dotimes [_ (+ (* 2 bs) 1)] (.append sb \\))
+                           (.append sb \")
+                           (recur (inc i) 0))
+              :else (do (dotimes [_ bs] (.append sb \\))
+                        (.append sb c)
+                        (recur (inc i) 0)))))))))
+
+(defn- run-subproc [cmd]
+  (let [raw-args (vec (map str cmd))
+        cmd-args (if (and windows? (not= "cmd.exe" (first raw-args)))
+                   (into [(first raw-args)] (map escape-win-arg (rest raw-args)))
+                   raw-args)
+        pb (ProcessBuilder. ^java.util.List cmd-args)
+        _ (.redirectErrorStream pb true)
+        p (.start pb)
+        out (slurp (.getInputStream p))
+        code (.waitFor p)]
+    {:exit code :out (.trim out)}))
+
 (deftest milestone-3-abi-aot-test
   (testing "3.1 Real clojure.lang.* JVM binary ABI (interfaces, base classes, bridges, ArityException, ExceptionInfo)"
     ;; Real JVM classes in package clojure.lang (not compile-time-only aliases)
@@ -3250,15 +3284,9 @@
              (defn -main [& args] (println (str \"MAIN:\" (greet (first args)))))")
       (try
         (let [jar (str (.getAbsolutePath (java.io.File. "build/cljl.jar")))
-              run-proc (fn [cmd]
-                         (let [pb (ProcessBuilder. ^java.util.List cmd)
-                               _ (.redirectErrorStream pb true)
-                               p (.start pb)
-                               out (slurp (.getInputStream p))
-                               code (.waitFor p)]
-                           {:exit code :out (.trim out)}))
+              run-proc run-subproc
               ;; 1. Compile namespace to classes/
-              c-res (run-proc ["java" "-jar" jar "-Scp" (str (.getAbsolutePath src-dir) ":" (.getAbsolutePath cls-dir))
+              c-res (run-proc ["java" "-jar" jar "-Scp" (str (.getAbsolutePath src-dir) java.io.File/pathSeparator (.getAbsolutePath cls-dir))
                                "-e" (str "(binding [*compile-path* " (pr-str (.getAbsolutePath cls-dir)) "] (compile 'm3aot.demo-ns))")])]
           (is (= 0 (:exit c-res)) (:out c-res))
           (is (.exists (java.io.File. cls-dir "m3aot/demo_ns__init.class")))
@@ -3272,7 +3300,7 @@
             (is (= 0 (:exit r-res)) (:out r-res))
             (is (= "AOT-Hello, Clojol! 42" (:out r-res))))
           ;; 4. Execute standalone gen-class main directly via `java -cp build/cljl.jar:classes m3aot.DemoApp`
-          (let [m-res (run-proc ["java" "-cp" (str jar ":" (.getAbsolutePath cls-dir)) "m3aot.DemoApp" "JVM"])]
+          (let [m-res (run-proc ["java" "-cp" (str jar java.io.File/pathSeparator (.getAbsolutePath cls-dir)) "m3aot.DemoApp" "JVM"])]
             (is (= 0 (:exit m-res)) (:out m-res))
             (is (= "MAIN:AOT-Hello, JVM!" (:out m-res)))))
         (finally
@@ -3920,15 +3948,9 @@
              (defmacro double-it [x] `(* 2 ~x))")
       (try
         (let [jar (str (.getAbsolutePath (java.io.File. "build/cljl.jar")))
-              run-proc (fn [cmd]
-                         (let [pb (ProcessBuilder. ^java.util.List cmd)
-                               _ (.redirectErrorStream pb true)
-                               p (.start pb)
-                               out (slurp (.getInputStream p))
-                               code (.waitFor p)]
-                           {:exit code :out (.trim out)}))
+              run-proc run-subproc
               ;; 1. Compile namespace with *compile-path* -> classes/
-              c-res (run-proc ["java" "-jar" jar "-Scp" (str (.getAbsolutePath src-dir) ":" (.getAbsolutePath cls-dir))
+              c-res (run-proc ["java" "-jar" jar "-Scp" (str (.getAbsolutePath src-dir) java.io.File/pathSeparator (.getAbsolutePath cls-dir))
                                "-e" (str "(binding [*compile-path* " (pr-str (.getAbsolutePath cls-dir)) "] (compile 't32aot.math-ns))")])]
           (is (= 0 (:exit c-res)) (:out c-res))
           ;; Verify __init.class AND individual AOT fn .class files were emitted
