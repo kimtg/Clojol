@@ -3957,6 +3957,11 @@ public final class Compiler {
             return new clojure.lang.ArityException(actual, fnName);
         }
 
+        public boolean acceptsArity(int arity) {
+            if (arity >= 0 && arity < fixedMethods__.length && fixedMethods__[arity] != null) return true;
+            return variadicMethod__ != null && arity >= variadicMethod__.paramSlots.length - 1;
+        }
+
         @Override public String getName() { return name__; }
         @Override public PersistentHashMap meta() { return __meta; }
         @Override public CompiledFn withMeta(PersistentHashMap m) {

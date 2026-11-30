@@ -4811,19 +4811,23 @@ public final class Core {
         switch (_id) {
             case 32: {
                 Object[] args = _args;
-            PersistentHashMap ret = PersistentHashMap.EMPTY;
-            Object firstNonNil = null;
-            for (Object a : args) {
-                if (a != null) {
-                    if (firstNonNil == null) firstNonNil = a;
-                    for (ISeq s = RT.seq(a); s != null; s = s.next()) {
-                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                        ret = ret.assoc(e.getKey(), e.getValue());
+                IPersistentMap ret = null;
+                for (Object a : args) {
+                    if (a != null) {
+                        if (ret == null) {
+                            if (a instanceof IPersistentMap pm) {
+                                ret = pm;
+                                continue;
+                            }
+                            ret = PersistentHashMap.EMPTY;
+                        }
+                        for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                            Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                            ret = ret.assoc(e.getKey(), e.getValue());
+                        }
                     }
                 }
-            }
-            return firstNonNil == null ? null : restoreMeta(firstNonNil, ret);
-        
+                return ret;
             }
             case 33: {
                 Object[] args = _args;

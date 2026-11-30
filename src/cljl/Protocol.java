@@ -26,8 +26,10 @@ public final class Protocol implements IPersistentMap, Map<Object, Object>, IHas
 
     public final Symbol name;
     public final String nsName;
+    public final String onName;
     public final String doc;
     public final Class<?> onInterface;
+    public final Class<?> fastInterface;
     // Method name -> declared fixed arities (1..20) present on onInterface (null if no generated interface)
     public final Map<String, int[]> interfaceMethodArities;
     public final boolean extendViaMetadata;
@@ -194,7 +196,7 @@ public final class Protocol implements IPersistentMap, Map<Object, Object>, IHas
     }
 
     public Protocol(Symbol name, String doc, Class<?> onInterface, Map<String, int[]> interfaceMethodArities) {
-        this(name, doc, onInterface, interfaceMethodArities, false, null, null);
+        this(name, doc, onInterface, null, interfaceMethodArities, false, null, null);
     }
 
     public Protocol(
@@ -205,10 +207,24 @@ public final class Protocol implements IPersistentMap, Map<Object, Object>, IHas
             boolean extendViaMetadata,
             PersistentHashMap sigs,
             Var protoVar) {
+        this(name, doc, onInterface, null, interfaceMethodArities, extendViaMetadata, sigs, protoVar);
+    }
+
+    public Protocol(
+            Symbol name,
+            String doc,
+            Class<?> onInterface,
+            Class<?> fastInterface,
+            Map<String, int[]> interfaceMethodArities,
+            boolean extendViaMetadata,
+            PersistentHashMap sigs,
+            Var protoVar) {
         this.name = name;
         this.nsName = protoVar != null ? protoVar.ns.name.name : RT.currentNS().name.name;
+        this.onName = this.nsName.replace('-', '_') + "." + name.name;
         this.doc = doc;
         this.onInterface = onInterface;
+        this.fastInterface = fastInterface;
         this.interfaceMethodArities = interfaceMethodArities;
         this.extendViaMetadata = extendViaMetadata;
         this.sigs = sigs != null ? sigs : PersistentHashMap.EMPTY;
@@ -357,6 +373,13 @@ public final class Protocol implements IPersistentMap, Map<Object, Object>, IHas
                 if (f != null) return f;
             }
         }
+        if (onInterface != null && onInterface.isAssignableFrom(cls) && sigs.containsKey(methodKey)) {
+            final String jm = TypeFactory.standardProtoMethodName(methodKey.getName());
+            return Fn.ofVarargs(methodKey.getName(), args -> {
+                Object[] rest = args.length > 1 ? Arrays.copyOfRange(args, 1, args.length) : Fn.EMPTY_ARGS;
+                return Interop.invokeInstanceMethod(args[0], jm, rest);
+            });
+        }
         ConcurrentHashMap<Keyword, Fn> objMap = impls.get(Object.class);
         if (objMap != null) {
             Fn f = objMap.get(methodKey);
@@ -383,8 +406,15 @@ public final class Protocol implements IPersistentMap, Map<Object, Object>, IHas
             cmap.putIfAbsent(methodKey, f);
         }
         if (f != MISSING_IMPL) return f;
+        if (!sigs.isEmpty() && !sigs.containsKey(methodKey)) {
+            throw new IllegalArgumentException(
+                    "No method of interface: " + onName + " found for function: " + methodKey.getName()
+                            + " of protocol: " + name
+                            + " (The protocol method may have been defined before and removed.)");
+        }
         throw new IllegalArgumentException(
-                "No implementation of method: " + methodKey + " of protocol: " + name
+                "No implementation of method: " + methodKey + " of protocol: "
+                        + (protoVar != null ? protoVar.toString() : name.toString())
                         + " found for class: " + (cls == NIL_CLASS ? "nil" : cls.getName()));
     }
 

@@ -753,10 +753,26 @@ public final class Reader {
             Class<?> cls = Interop.resolveClass(RT.currentNS(), tag.name);
             if (cls != null) {
                 if (form instanceof IPersistentMap m) {
+                    for (ISeq s = m.seq(); s != null; s = s.next()) {
+                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                        if (!(e.getKey() instanceof Keyword)) {
+                            throw readerError("Unreadable defrecord form: key must be of type clojure.lang.Keyword");
+                        }
+                    }
                     return Interop.invokeStaticMethod(cls, "create", new Object[]{m});
                 }
                 if (form instanceof PersistentVector v) {
-                    return Interop.invokeConstructor(cls, v.toArray());
+                    int argc = v.count();
+                    try {
+                        return Interop.invokeConstructor(cls, v.toArray());
+                    } catch (ClassCastException cce) {
+                        throw new IllegalArgumentException(cce.getMessage(), cce);
+                    } catch (IllegalArgumentException iae) {
+                        if (iae.getMessage() != null && iae.getMessage().startsWith("No matching constructor found")) {
+                            throw readerError("Unexpected number of constructor arguments to " + cls + ": got " + argc);
+                        }
+                        throw iae;
+                    }
                 }
                 throw readerError("Unreadable constructor form starting with \"#" + tag + "\"");
             }

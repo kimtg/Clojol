@@ -1814,11 +1814,20 @@
       ;; Two reify instances sharing Proxy class must not poison each other's dispatch
       (is (= 105 (pic-op r1 5)))
       (is (= 205 (pic-op r2 5)))
-      ;; Cache invalidation on extend-type override
-      (extend-type PicRecA
+      ;; Re-extending a type that directly implements the protocol inline is illegal in Clojure 1.12
+      (is (thrown? IllegalArgumentException
+            (extend-type PicRecA
+              IPicTest
+              (pic-op [this x] (+ (:v this) x 1000)))))
+      ;; Cache invalidation on extend-type re-extension (non-inline target)
+      (extend-type Long
         IPicTest
-        (pic-op [this x] (+ (:v this) x 1000)))
-      (is (= 1015 (pic-op a 5)))))
+        (pic-op [this x] (+ this x)))
+      (is (= 15 (pic-op 10 5)))
+      (extend-type Long
+        IPicTest
+        (pic-op [this x] (+ this x 1000)))
+      (is (= 1015 (pic-op 10 5)))))
   (testing "Phase 2: LongRange, IReduceInit, chunked map/filter/keep/take/drop, transduce, into"
     (let [r (range 1000)]
       (is (counted? r))

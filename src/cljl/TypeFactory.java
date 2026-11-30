@@ -38,6 +38,12 @@ public final class TypeFactory {
         return v != null ? v : PersistentVector.EMPTY;
     }
 
+    public static void setTypeBasis(String binaryName, PersistentVector basis) {
+        if (binaryName != null && basis != null) {
+            TYPE_BASIS.put(binaryName, basis);
+        }
+    }
+
     public static Object createRecordFromMap(String binaryName, Map<?, ?> m) {
         Class<?> recCls = RECORD_CLASSES.get(binaryName);
         String[] fields = RECORD_FIELDS.get(binaryName);
@@ -86,6 +92,9 @@ public final class TypeFactory {
             Object[] callArgs = new Object[1 + (args != null ? args.length : 0)];
             callArgs[0] = target;
             if (args != null && args.length > 0) System.arraycopy(args, 0, callArgs, 1, args.length);
+            if (impl instanceof Compiler.CompiledFn cf && !cf.acceptsArity(callArgs.length)) {
+                throw new AbstractMethodError("No implementation of " + methodKey + " with arity " + callArgs.length + " in reify");
+            }
             return impl.applyTo(callArgs);
         }
         throw new AbstractMethodError("No implementation of " + methodKey + " in reify");
@@ -282,7 +291,7 @@ public final class TypeFactory {
             "__protocolFn", "__satisfies", "__getMappings", "__setMappings"
     );
 
-    private static String standardProtoMethodName(String origName) {
+    public static String standardProtoMethodName(String origName) {
         if (origName == null || origName.isEmpty()) return null;
         StringBuilder sb = new StringBuilder(origName.length());
         for (int i = 0; i < origName.length(); i++) {
@@ -324,33 +333,17 @@ public final class TypeFactory {
             Set<String> emittedSigs = new HashSet<>();
             for (Map.Entry<String, int[]> e : methodArities.entrySet()) {
                 String origName = e.getKey();
-                String jm = mangleProtoMethod(origName);
                 String stdName = standardProtoMethodName(origName);
-                PROTO_MANGLED_TO_NAME.put(jm, origName);
-                if (stdName != null && !stdName.equals(jm)) {
-                    PROTO_MANGLED_TO_NAME.put(stdName, origName);
-                }
+                if (stdName == null) continue;
+                PROTO_MANGLED_TO_NAME.put(stdName, origName);
                 for (int arity : e.getValue()) {
                     if (arity < 1 || arity > 20) continue;
                     StringBuilder desc = new StringBuilder("(");
                     for (int i = 1; i < arity; i++) desc.append("Ljava/lang/Object;");
                     desc.append(")Ljava/lang/Object;");
                     String descStr = desc.toString();
-                    if (emittedSigs.add(jm + descStr)) {
-                        cw.addAbstractMethod(jm, descStr);
-                    }
-                    if (stdName != null && !stdName.equals(jm) && emittedSigs.add(stdName + descStr)) {
+                    if (emittedSigs.add(stdName + descStr)) {
                         cw.addAbstractMethod(stdName, descStr);
-                    }
-                    if (arity == 2) {
-                        if (emittedSigs.add(jm + "_J(J)J")) {
-                            cw.addAbstractMethod(jm + "_J", "(J)J");
-                        }
-                        if (emittedSigs.add(jm + "_JO(J)Ljava/lang/Object;")) {
-                            cw.addAbstractMethod(jm + "_JO", "(J)Ljava/lang/Object;");
-                        }
-                        PROTO_MANGLED_TO_NAME.put(jm + "_J", origName);
-                        PROTO_MANGLED_TO_NAME.put(jm + "_JO", origName);
                     }
                 }
             }
@@ -363,6 +356,30 @@ public final class TypeFactory {
             Interop.registerClass(binaryName, iface);
         }
         return iface;
+    }
+
+    public static synchronized Class<?> defineProtocolFastInterface(String desiredBinaryName, Map<String, int[]> methodArities) {
+        if (desiredBinaryName == null || desiredBinaryName.isEmpty() || methodArities == null) return null;
+        boolean hasArity2 = false;
+        for (int[] arities : methodArities.values()) {
+            if (containsArity(arities, 2)) { hasArity2 = true; break; }
+        }
+        if (!hasArity2) return null;
+        String binaryName = desiredBinaryName + "$__fast$" + PROTO_IFACE_ID.incrementAndGet();
+        String internalName = binaryName.replace('.', '/');
+        ClassWriter cw = new ClassWriter(internalName, "java/lang/Object", new String[0], 0x0601);
+        Set<String> emittedSigs = new HashSet<>();
+        for (Map.Entry<String, int[]> e : methodArities.entrySet()) {
+            if (!containsArity(e.getValue(), 2)) continue;
+            String origName = e.getKey();
+            String jm = mangleProtoMethod(origName);
+            if (emittedSigs.add(jm + "_J(J)J")) cw.addAbstractMethod(jm + "_J", "(J)J");
+            if (emittedSigs.add(jm + "_JO(J)Ljava/lang/Object;")) cw.addAbstractMethod(jm + "_JO", "(J)Ljava/lang/Object;");
+            PROTO_MANGLED_TO_NAME.put(jm + "_J", origName);
+            PROTO_MANGLED_TO_NAME.put(jm + "_JO", origName);
+        }
+        byte[] bytes = cw.toByteArray();
+        return LOADER.define(binaryName, bytes);
     }
 
     private static boolean containsArity(int[] arities, int a) {
@@ -393,8 +410,11 @@ public final class TypeFactory {
 
         Protocol proto = (!picOnly && protoVar != null && protoVar.getRawRoot() instanceof Protocol p
                 && !p.hasInterfaceOverrides && !p.extendViaMetadata) ? p : null;
-        String ifaceInternal = (proto != null && proto.onInterface != null)
+        String stdName = standardProtoMethodName(name);
+        String ifaceInternal = (proto != null && proto.onInterface != null && stdName != null)
                 ? proto.onInterface.getName().replace('.', '/') : null;
+        String fastIfaceInternal = (proto != null && proto.fastInterface != null)
+                ? proto.fastInterface.getName().replace('.', '/') : null;
         int[] ifArities = (proto != null && proto.interfaceMethodArities != null)
                 ? proto.interfaceMethodArities.get(name) : null;
         String jm = mangleProtoMethod(name);
@@ -402,17 +422,17 @@ public final class TypeFactory {
         ClassWriter cw = new ClassWriter(internalName, superInternal, new String[0], 0x0011); // PUBLIC | FINAL
         cw.emitProtocolMethodCtor(superInternal);
         cw.emitProtocolMethodDispatch("invoke", "(Ljava/lang/Object;)Ljava/lang/Object;", 1, false, false,
-                containsArity(ifArities, 1) ? ifaceInternal : null, jm, "()Ljava/lang/Object;");
+                containsArity(ifArities, 1) ? ifaceInternal : null, stdName, "()Ljava/lang/Object;");
         cw.emitProtocolMethodDispatch("invoke", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", 2, false, false,
-                containsArity(ifArities, 2) ? ifaceInternal : null, jm, "(Ljava/lang/Object;)Ljava/lang/Object;");
+                containsArity(ifArities, 2) ? ifaceInternal : null, stdName, "(Ljava/lang/Object;)Ljava/lang/Object;");
         cw.emitProtocolMethodDispatch("invoke", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", 3, false, false,
-                containsArity(ifArities, 3) ? ifaceInternal : null, jm, "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+                containsArity(ifArities, 3) ? ifaceInternal : null, stdName, "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
         cw.emitProtocolMethodDispatch("invoke", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", 4, false, false,
-                containsArity(ifArities, 4) ? ifaceInternal : null, jm, "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+                containsArity(ifArities, 4) ? ifaceInternal : null, stdName, "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
         cw.emitProtocolMethodDispatch("invokePrim_OJ_J", "(Ljava/lang/Object;J)J", 2, true, true,
-                containsArity(ifArities, 2) ? ifaceInternal : null, jm + "_J", "(J)J");
+                containsArity(ifArities, 2) ? fastIfaceInternal : null, jm + "_J", "(J)J");
         cw.emitProtocolMethodDispatch("invokePrim_OJ_O", "(Ljava/lang/Object;J)Ljava/lang/Object;", 2, true, false,
-                containsArity(ifArities, 2) ? ifaceInternal : null, jm + "_JO", "(J)Ljava/lang/Object;");
+                containsArity(ifArities, 2) ? fastIfaceInternal : null, jm + "_JO", "(J)Ljava/lang/Object;");
 
         try {
             Class<?> cls = LOADER.define(binaryName, cw.toByteArray());
@@ -488,6 +508,10 @@ public final class TypeFactory {
             String iname = p.onInterface.getName().replace('.', '/');
             if (ifaceSeen.add(iname)) {
                 ifaceList.add(iname);
+                if (p.fastInterface != null) {
+                    String finame = p.fastInterface.getName().replace('.', '/');
+                    if (ifaceSeen.add(finame)) ifaceList.add(finame);
+                }
                 activeDirectProtos.add(p);
                 protoMethodNames.addAll(p.interfaceMethodArities.keySet());
             }
@@ -560,13 +584,10 @@ public final class TypeFactory {
                 String fnField = "__pm_" + jm;
                 for (int arity : e.getValue()) {
                     if (arity < 1 || arity > 20) continue;
-                    if (emittedRecProtos.add(jm + "/" + arity)) {
-                        cw.emitRecordDirectProtoBridge(pmHolderInternal, fnField, jm, arity, false, false);
-                    }
-                    if (stdName != null && !stdName.equals(jm) && emittedRecProtos.add(stdName + "/" + arity)) {
+                    if (stdName != null && emittedRecProtos.add(stdName + "/" + arity)) {
                         cw.emitRecordDirectProtoBridge(pmHolderInternal, fnField, stdName, arity, false, false);
                     }
-                    if (arity == 2) {
+                    if (arity == 2 && p.fastInterface != null) {
                         if (emittedRecProtos.add(jm + "_J/2")) {
                             cw.emitRecordDirectProtoBridge(pmHolderInternal, fnField, jm + "_J", 2, true, true);
                         }
@@ -681,6 +702,10 @@ public final class TypeFactory {
             String iname = p.onInterface.getName().replace('.', '/');
             if (ifaceSeen.add(iname)) {
                 ifaceList.add(iname);
+                if (p.fastInterface != null) {
+                    String finame = p.fastInterface.getName().replace('.', '/');
+                    if (ifaceSeen.add(finame)) ifaceList.add(finame);
+                }
                 activeDirectProtos.add(p);
                 protoMethodNames.addAll(p.interfaceMethodArities.keySet());
             }

@@ -1230,6 +1230,37 @@ public final class RT {
             sb.append(']');
             return;
         }
+        if (x instanceof PersistentRecord rec) {
+            if (maxLevel >= 0 && level >= maxLevel) { sb.append('#'); return; }
+            sb.append('#').append(rec.getClass().getName());
+            if (truthy(PRINT_DUP.get()) && !truthy(VERBOSE_DEFRECORDS.get()) && rec.__extmap.count() == 0) {
+                sb.append('[');
+                Object[] base = rec.__baseKeys();
+                for (int i = 0; i < base.length; i++) {
+                    if (i > 0) sb.append(", ");
+                    printDepth(rec.valAt(base[i]), sb, readably, printMeta, maxLen, maxLevel, level + 1);
+                }
+                sb.append(']');
+            } else {
+                sb.append('{');
+                int idx = 0;
+                int lim = maxLen >= 0 ? maxLen : Integer.MAX_VALUE;
+                for (Map.Entry<Object, Object> e : rec) {
+                    if (idx >= lim) {
+                        if (idx > 0) sb.append(", ");
+                        sb.append("...");
+                        break;
+                    }
+                    if (idx > 0) sb.append(", ");
+                    printDepth(e.getKey(), sb, readably, printMeta, maxLen, maxLevel, level + 1);
+                    sb.append(' ');
+                    printDepth(e.getValue(), sb, readably, printMeta, maxLen, maxLevel, level + 1);
+                    idx++;
+                }
+                sb.append('}');
+            }
+            return;
+        }
         if (x instanceof Map<?, ?> m) {
             if (maxLevel >= 0 && level >= maxLevel) { sb.append('#'); return; }
             String sharedNs = null;

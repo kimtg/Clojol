@@ -1206,7 +1206,8 @@ public final class CoreExtras {
                     PersistentVector.create(fieldNames),
                     PersistentVector.create(specs),
                     PersistentVector.create(javaMethodNames),
-                    PersistentVector.create(fieldTypeTags));
+                    PersistentVector.create(fieldTypeTags),
+                    PersistentList.createFromArray(Symbol.intern("quote"), fieldsVec));
             Object attachImplsForm = PersistentList.createFromArray(
                     Symbol.intern("clojure.core", "register-record-impls*"),
                     PersistentList.createFromArray(Symbol.intern("quote"), nameSym),
@@ -1221,7 +1222,8 @@ public final class CoreExtras {
                 PersistentVector.create(specs),
                 PersistentVector.create(javaMethodNames),
                 PersistentVector.create(mutModes),
-                PersistentVector.create(fieldTypeTags));
+                PersistentVector.create(fieldTypeTags),
+                PersistentList.createFromArray(Symbol.intern("quote"), fieldsVec));
         Object attachTypeImplsForm = PersistentList.createFromArray(
                 Symbol.intern("clojure.core", "register-type-impls*"),
                 PersistentList.createFromArray(Symbol.intern("quote"), nameSym),
@@ -1607,6 +1609,8 @@ public final class CoreExtras {
         List<Object> specs = new ArrayList<>();
         Map<String, List<ISeq>> allJavaGrouped = new LinkedHashMap<>();
         List<Object> protoMapKVs = new ArrayList<>();
+        Set<String> seenMethodSigs = new HashSet<>();
+        Keyword tagKw = Keyword.intern("tag");
         int i = 0;
         while (i < args.length) {
             Object spec = args[i++];
@@ -1614,8 +1618,20 @@ public final class CoreExtras {
             Map<String, List<ISeq>> specGrouped = new LinkedHashMap<>();
             while (i < args.length && args[i] instanceof ISeq ms) {
                 Symbol mname = (Symbol) ms.first();
-                addMethodClause(allJavaGrouped, mname.name, ms.next());
-                addMethodClause(specGrouped, mname.name, ms.next());
+                ISeq mrest = ms.next();
+                if (mrest != null && mrest.first() instanceof PersistentVector pv) {
+                    StringBuilder sigKey = new StringBuilder(mname.name).append('/').append(pv.count());
+                    for (int pi = 1; pi < pv.count(); pi++) {
+                        Object p = pv.nth(pi);
+                        Object pt = (p instanceof IMeta im && im.meta() != null) ? im.meta().valAt(tagKw) : null;
+                        sigKey.append('|').append(pt != null ? pt.toString() : "O");
+                    }
+                    if (!seenMethodSigs.add(sigKey.toString())) {
+                        throw new IllegalArgumentException("Can't define method twice: " + mname.name);
+                    }
+                }
+                addMethodClause(allJavaGrouped, mname.name, mrest);
+                addMethodClause(specGrouped, mname.name, mrest);
                 i++;
             }
             List<Object> protoM = new ArrayList<>();
@@ -3515,19 +3531,29 @@ public final class CoreExtras {
             }
             case 51: {
                 Object[] args = _args;
-            Class<?> atype = (Class<?>) args[0];
-            for (int i = 1; i + 1 < args.length; i += 2) {
-                Protocol p = (Protocol) args[i];
-                IPersistentMap mmap = (IPersistentMap) args[i + 1];
-                Map<Keyword, Fn> m = new HashMap<>();
-                for (ISeq s = mmap.seq(); s != null; s = s.next()) {
-                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                    m.put((Keyword) e.getKey(), (Fn) e.getValue());
+                Class<?> atype = (Class<?>) args[0];
+                for (int i = 1; i + 1 < args.length; i += 2) {
+                    Object pObj = args[i];
+                    if (!(pObj instanceof Protocol p)) {
+                        if (pObj instanceof Class<?> c && c.isInterface()) {
+                            throw new IllegalArgumentException("interface " + c.getName() + " is not a protocol");
+                        }
+                        throw new IllegalArgumentException(pObj + " is not a protocol");
+                    }
+                    if (atype != null && p.onInterface != null && p.onInterface.isAssignableFrom(atype)) {
+                        throw new IllegalArgumentException(
+                                "class " + atype.getName() + " already directly implements interface "
+                                        + p.onInterface.getName() + " for protocol:" + p.protoVar);
+                    }
+                    IPersistentMap mmap = (IPersistentMap) args[i + 1];
+                    Map<Keyword, Fn> m = new HashMap<>();
+                    for (ISeq s = mmap.seq(); s != null; s = s.next()) {
+                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                        m.put((Keyword) e.getKey(), (Fn) e.getValue());
+                    }
+                    p.addImpl(atype, m);
                 }
-                p.addImpl(atype, m);
-            }
-            return null;
-        
+                return null;
             }
             case 52: {
                 Object[] args = _args;
@@ -3539,6 +3565,9 @@ public final class CoreExtras {
                 PersistentHashMap sigsMap = PersistentHashMap.EMPTY;
                 List<Object> methodDefForms = new ArrayList<>();
                 Keyword kwExtendViaMeta = Keyword.intern("extend-via-metadata");
+                Keyword kwTag = Keyword.intern("tag");
+                Set<String> seenMethodNames = new HashSet<>();
+                Namespace curNs = RT.currentNS();
                 while (idx < args.length) {
                     if (args[idx] instanceof Keyword kw) {
                         Object optVal = (idx + 1 < args.length) ? args[idx + 1] : null;
@@ -3550,11 +3579,21 @@ public final class CoreExtras {
                     }
                     if (args[idx] instanceof ISeq sigSeq) {
                         Symbol mname = (Symbol) sigSeq.first();
+                        if (!seenMethodNames.add(mname.name)) {
+                            throw new IllegalArgumentException(
+                                    "Function " + mname.name + " in protocol " + pname.name
+                                            + " was redefined. Specify all arities in single definition.");
+                        }
                         List<PersistentVector> arglists = new ArrayList<>();
                         List<Object> fixedArities = new ArrayList<>();
                         String mdoc = null;
                         for (ISeq s = sigSeq.next(); s != null; s = s.next()) {
                             if (s.first() instanceof PersistentVector v) {
+                                if (v.count() == 0) {
+                                    throw new IllegalArgumentException(
+                                            "Definition of function " + mname.name + " in protocol " + pname.name
+                                                    + " must take at least one arg.");
+                                }
                                 arglists.add(v);
                                 boolean variadic = false;
                                 for (int ai = 0; ai < v.count(); ai++) {
@@ -3579,19 +3618,50 @@ public final class CoreExtras {
                                 .assoc(Keyword.intern("arglists"), PersistentList.create(arglists))
                                 .assoc(Keyword.intern("doc"), mdoc);
                         sigsMap = sigsMap.assoc(mk, sigEntry);
-                        PersistentHashMap meta = PersistentHashMap.EMPTY
-                                .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(
-                                        Symbol.intern("quote"), PersistentList.create(arglists)));
-                        if (mdoc != null) meta = meta.assoc(Keyword.intern("doc"), mdoc);
-                        Symbol mnameWithMeta = mname.withMeta(meta);
-                        methodDefForms.add(PersistentList.createFromArray(
+
+                        Object rawTag = (mname.meta() != null) ? mname.meta().valAt(kwTag) : null;
+                        Object resolvedTag = null;
+                        if (rawTag instanceof Symbol ts) {
+                            Class<?> tc = Interop.resolveClass(curNs, ts.toString());
+                            if (tc != null && !tc.isPrimitive() && !tc.isArray()) {
+                                resolvedTag = Symbol.intern(tc.getName());
+                            } else {
+                                resolvedTag = ts;
+                            }
+                        } else if (rawTag != null) {
+                            resolvedTag = rawTag;
+                        }
+
+                        List<Object> metaKVs = new ArrayList<>();
+                        metaKVs.add(Keyword.intern("ns"));
+                        metaKVs.add(Symbol.intern("clojure.core", "*ns*"));
+                        metaKVs.add(Keyword.intern("name"));
+                        metaKVs.add(PersistentList.createFromArray(Symbol.intern("quote"), mname.withMeta(null)));
+                        metaKVs.add(Keyword.intern("protocol"));
+                        metaKVs.add(PersistentList.createFromArray(Symbol.intern("var"), pname));
+                        metaKVs.add(Keyword.intern("tag"));
+                        metaKVs.add(resolvedTag != null
+                                ? PersistentList.createFromArray(Symbol.intern("quote"), resolvedTag)
+                                : null);
+                        metaKVs.add(Keyword.intern("arglists"));
+                        metaKVs.add(PersistentList.createFromArray(Symbol.intern("quote"), PersistentList.create(arglists)));
+                        if (mdoc != null) {
+                            metaKVs.add(Keyword.intern("doc"));
+                            metaKVs.add(mdoc);
+                        }
+                        Object defExpr = PersistentList.createFromArray(
                                 Symbol.intern("def"),
-                                mnameWithMeta,
+                                mname.withMeta(null),
                                 PersistentList.createFromArray(
                                         Symbol.intern("clojure.core", "make-protocol-fn*"),
                                         PersistentList.createFromArray(Symbol.intern("var"), pname),
                                         mk,
-                                        mname.name)));
+                                        mname.name));
+                        Object metaExpr = RT.cons(Symbol.intern("clojure.core", "hash-map"), PersistentList.create(metaKVs));
+                        methodDefForms.add(PersistentList.createFromArray(
+                                Symbol.intern("clojure.core", "reset-meta!"),
+                                defExpr,
+                                metaExpr));
                     }
                     idx++;
                 }
@@ -3702,11 +3772,44 @@ public final class CoreExtras {
             case 58: { Object[] args = _args; return (expandTypeOrRecord(args, false)); }
             case 59: {
                 Object[] args = _args;
-            Class<?>[] ifaces = resolveInterfaces(args[0]);
-            Map<String, Fn> javaMethods = toMethodMap(args[1]);
-            Map<Protocol, Map<Keyword, Fn>> protoImpls = toProtoMap(args[2]);
-            return TypeFactory.createReify(ifaces, javaMethods, protoImpls, null);
-        
+                Class<?>[] ifaces = resolveInterfaces(args[0]);
+                Map<String, Fn> javaMethods = toMethodMap(args[1]);
+                Map<Protocol, Map<Keyword, Fn>> protoImpls = toProtoMap(args[2]);
+                Set<String> allowedMethods = new HashSet<>();
+                allowedMethods.add("equals");
+                allowedMethods.add("hashCode");
+                allowedMethods.add("toString");
+                allowedMethods.add("clone");
+                allowedMethods.add("finalize");
+                for (Class<?> iface : ifaces) {
+                    for (java.lang.reflect.Method m : iface.getMethods()) {
+                        if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
+                            allowedMethods.add(m.getName());
+                        }
+                    }
+                }
+                for (ISeq s = RT.seq(args[0]); s != null; s = s.next()) {
+                    Object spec = s.first();
+                    if (spec instanceof Protocol p) {
+                        for (ISeq ps = p.sigs.seq(); ps != null; ps = ps.next()) {
+                            Map.Entry<?, ?> e = (Map.Entry<?, ?>) ps.first();
+                            if (e.getKey() instanceof Keyword kw) {
+                                allowedMethods.add(kw.getName());
+                                String std = TypeFactory.standardProtoMethodName(kw.getName());
+                                if (std != null) allowedMethods.add(std);
+                            }
+                        }
+                    }
+                }
+                for (String k : javaMethods.keySet()) {
+                    int hash = k.indexOf('#');
+                    String baseName = hash >= 0 ? k.substring(0, hash) : k;
+                    if (!allowedMethods.contains(baseName)) {
+                        throw new IllegalArgumentException(
+                                "Can't define method not in interfaces: " + baseName);
+                    }
+                }
+                return TypeFactory.createReify(ifaces, javaMethods, protoImpls, null);
             }
             case 60: { Object[] args = _args; return (expandReify(args)); }
             case 61: {
@@ -3863,10 +3966,26 @@ public final class CoreExtras {
                 Namespace cur = RT.currentNS();
                 String binaryName = cur.name.name.replace('-', '_') + "." + nameSym.name;
                 Class<?> recCls = TypeFactory.defineRecord(binaryName, fields, fieldTypes, ifaces, placeholderMethods, directProtos);
+                if (args.length > 5 && args[5] instanceof PersistentVector basisVec) {
+                    TypeFactory.setTypeBasis(binaryName, basisVec);
+                }
                 cur.importClass(nameSym, recCls);
-                cur.intern("->" + nameSym.name, Fn.ofVarargs("->" + nameSym.name,
-                        ctorArgs -> Interop.invokeConstructor(recCls, ctorArgs)));
-                cur.intern("map->" + nameSym.name, Fn.of1("map->" + nameSym.name, mObj -> {
+                final int expectedFields = fields.length;
+                final String posCtorName = "->" + nameSym.name;
+                Var posCtorVar = cur.intern(posCtorName, Fn.ofVarargs(posCtorName, ctorArgs -> {
+                    if (ctorArgs.length != expectedFields) {
+                        throw new clojure.lang.ArityException(ctorArgs.length, posCtorName);
+                    }
+                    return Interop.invokeConstructor(recCls, ctorArgs);
+                }));
+                PersistentVector argVec = (args.length > 5 && args[5] instanceof PersistentVector bv) ? bv : TypeFactory.getTypeBasis(binaryName);
+                posCtorVar.setMeta(PersistentHashMap.EMPTY
+                        .assoc(Keyword.intern("ns"), cur)
+                        .assoc(Keyword.intern("name"), Symbol.intern(posCtorName))
+                        .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(argVec))
+                        .assoc(Keyword.intern("doc"), "Positional factory function for class " + binaryName + "."));
+                final String mapCtorName = "map->" + nameSym.name;
+                Var mapCtorVar = cur.intern(mapCtorName, Fn.of1(mapCtorName, mObj -> {
                     Map<?, ?> m = (Map<?, ?>) mObj;
                     Object[] ctorArgs = new Object[fields.length + 2];
                     PersistentHashMap ext = PersistentHashMap.EMPTY;
@@ -3885,6 +4004,11 @@ public final class CoreExtras {
                     ctorArgs[fields.length + 1] = ext;
                     return Interop.invokeConstructor(recCls, ctorArgs);
                 }));
+                mapCtorVar.setMeta(PersistentHashMap.EMPTY
+                        .assoc(Keyword.intern("ns"), cur)
+                        .assoc(Keyword.intern("name"), Symbol.intern(mapCtorName))
+                        .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(PersistentVector.createOwning(Symbol.intern("m"))))
+                        .assoc(Keyword.intern("doc"), "Factory function for class " + binaryName + ", taking a map of keywords to field values."));
                 return recCls;
             }
             case 69: {
@@ -3927,7 +4051,8 @@ public final class CoreExtras {
                         ? PersistentHashMap.fromMap(args[4]) : PersistentHashMap.EMPTY;
                 String ifaceBinaryName = cur.name.name.replace('-', '_') + "." + nameSym.name;
                 Class<?> onIface = TypeFactory.defineProtocolInterface(ifaceBinaryName, aritiesMap);
-                return new Protocol(nameSym, doc, onIface, aritiesMap, extendViaMetadata, sigsMap, protoVar);
+                Class<?> fastIface = TypeFactory.defineProtocolFastInterface(ifaceBinaryName, aritiesMap);
+                return new Protocol(nameSym, doc, onIface, fastIface, aritiesMap, extendViaMetadata, sigsMap, protoVar);
             }
             case 71: {
                 // register-type-class*: defines deftype JVM class & ->Name ctor BEFORE method bodies compile
@@ -3981,9 +4106,24 @@ public final class CoreExtras {
                 Namespace cur = RT.currentNS();
                 String binaryName = cur.name.name.replace('-', '_') + "." + nameSym.name;
                 Class<?> typeCls = TypeFactory.defineType(binaryName, fields, fieldTypes, mutModes, ifaces, placeholderMethods, directProtos);
+                if (args.length > 6 && args[6] instanceof PersistentVector basisVec) {
+                    TypeFactory.setTypeBasis(binaryName, basisVec);
+                }
                 cur.importClass(nameSym, typeCls);
-                cur.intern("->" + nameSym.name, Fn.ofVarargs("->" + nameSym.name,
-                        ctorArgs -> Interop.invokeConstructor(typeCls, ctorArgs)));
+                final int expectedFields = fields.length;
+                final String posCtorName = "->" + nameSym.name;
+                Var posCtorVar = cur.intern(posCtorName, Fn.ofVarargs(posCtorName, ctorArgs -> {
+                    if (ctorArgs.length != expectedFields) {
+                        throw new clojure.lang.ArityException(ctorArgs.length, posCtorName);
+                    }
+                    return Interop.invokeConstructor(typeCls, ctorArgs);
+                }));
+                PersistentVector argVec = (args.length > 6 && args[6] instanceof PersistentVector bv) ? bv : TypeFactory.getTypeBasis(binaryName);
+                posCtorVar.setMeta(PersistentHashMap.EMPTY
+                        .assoc(Keyword.intern("ns"), cur)
+                        .assoc(Keyword.intern("name"), Symbol.intern(posCtorName))
+                        .assoc(Keyword.intern("arglists"), PersistentList.createFromArray(argVec))
+                        .assoc(Keyword.intern("doc"), "Positional factory function for class " + binaryName + "."));
                 return typeCls;
             }
             case 72: {
