@@ -580,10 +580,7 @@
     (is (neg? (cljl.Deps/compareMavenVersions "1.0.0-SNAPSHOT" "1.0.0")))
     (is (neg? (cljl.Deps/compareMavenVersions "1.0.0" "1.0.0-sp1")))
     (is (neg? (cljl.Deps/compareMavenVersions "1.2.0" "1.10.0")))
-    (is (zero? (cljl.Deps/compareMavenVersions "1.0" "1.0.0")))
-    (let [comps (vec (cljl.Main/completeSymbol "map"))]
-      (is (some #(= "map" %) comps))
-      (is (some #(= "mapv" %) comps))))
+    (is (zero? (cljl.Deps/compareMavenVersions "1.0" "1.0.0"))))
 
   (testing "6.2 BFS nearest-then-newest, BOM imports, loud errors & clojure.repl.deps basis refresh"
     (let [tmp (Files/createTempDirectory "cljl-m6-deps-" (into-array java.nio.file.attribute.FileAttribute []))

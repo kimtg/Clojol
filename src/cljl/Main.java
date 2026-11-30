@@ -466,41 +466,6 @@ public final class Main {
         }
     }
 
-    /**
-     * Completes Clojure symbols in the current namespace, aliased namespaces, and clojure.core.
-     */
-    public static List<String> completeSymbol(String prefix) {
-        if (prefix == null) prefix = "";
-        TreeSet<String> matches = new TreeSet<>();
-        Namespace cur = RT.currentNS();
-        int slash = prefix.indexOf('/');
-        if (slash > 0) {
-            String nsPart = prefix.substring(0, slash);
-            String namePart = prefix.substring(slash + 1);
-            Namespace target = cur.lookupAlias(Symbol.intern(nsPart));
-            if (target == null) target = Namespace.find(nsPart);
-            if (target != null) {
-                for (Map.Entry<Symbol, Object> e : target.getMappings().entrySet()) {
-                    if (e.getValue() instanceof Var v && v.ns == target && v.isPublic()) {
-                        String n = e.getKey().name;
-                        if (n.startsWith(namePart)) matches.add(nsPart + "/" + n);
-                    }
-                }
-            }
-        } else {
-            for (Symbol sym : cur.getMappings().keySet()) {
-                if (sym.name.startsWith(prefix)) matches.add(sym.name);
-            }
-            for (Symbol sym : RT.CLOJURE_NS.getMappings().keySet()) {
-                if (sym.name.startsWith(prefix)) matches.add(sym.name);
-            }
-            for (Namespace ns : Namespace.all()) {
-                if (ns.name.name.startsWith(prefix)) matches.add(ns.name.name + "/");
-            }
-        }
-        return new ArrayList<>(matches);
-    }
-
     private static void processReplBuffer(
             String code, Var v1, Var v2, Var v3, Var ve, String reportTarget,
             java.util.concurrent.atomic.AtomicBoolean evaluating) {
