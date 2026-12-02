@@ -6398,23 +6398,27 @@ public final class BytecodeJIT {
             if (node instanceof FnNode fn) {
                 loadConstObj(fn);
                 checkcast("cljl/Compiler$FnNode");
-                int capLen = fn.fixedMethods.length + 1;
-                iconst(capLen);
-                anewarray("[Ljava/lang/Object;");
-                for (int i = 0; i < fn.fixedMethods.length; i++) {
-                    FnMethod m = fn.fixedMethods[i];
-                    if (m != null && m.capturedParentSlots.length > 0) {
+                if (!fn.hasCaptures) {
+                    aconstNull();
+                } else {
+                    int capLen = fn.fixedMethods.length + 1;
+                    iconst(capLen);
+                    anewarray("[Ljava/lang/Object;");
+                    for (int i = 0; i < fn.fixedMethods.length; i++) {
+                        FnMethod m = fn.fixedMethods[i];
+                        if (m != null && m.capturedParentSlots.length > 0) {
+                            dup();
+                            iconst(i);
+                            emitCapturedSlots(m.capturedParentSlots);
+                            aastore();
+                        }
+                    }
+                    if (fn.variadicMethod != null && fn.variadicMethod.capturedParentSlots.length > 0) {
                         dup();
-                        iconst(i);
-                        emitCapturedSlots(m.capturedParentSlots);
+                        iconst(fn.fixedMethods.length);
+                        emitCapturedSlots(fn.variadicMethod.capturedParentSlots);
                         aastore();
                     }
-                }
-                if (fn.variadicMethod != null && fn.variadicMethod.capturedParentSlots.length > 0) {
-                    dup();
-                    iconst(fn.fixedMethods.length);
-                    emitCapturedSlots(fn.variadicMethod.capturedParentSlots);
-                    aastore();
                 }
                 invokestatic("cljl/BytecodeJIT", "instantiateFn",
                         "(Lcljl/Compiler$FnNode;[[Ljava/lang/Object;)Lcljl/Fn;", 2, 1);

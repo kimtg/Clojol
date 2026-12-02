@@ -113,14 +113,37 @@ public final class TypeFactory {
         return LOADER.findAlreadyLoaded(binaryName);
     }
 
-    private static final ConcurrentHashMap<String, byte[]> CLASS_BYTES = new ConcurrentHashMap<>();
+    private static final java.lang.ref.ReferenceQueue<byte[]> CLASS_BYTES_RQ = new java.lang.ref.ReferenceQueue<>();
+    private static final ConcurrentHashMap<String, ClassBytesRef> CLASS_BYTES = new ConcurrentHashMap<>();
+
+    private static final class ClassBytesRef extends java.lang.ref.SoftReference<byte[]> {
+        final String name;
+        ClassBytesRef(String name, byte[] bytes) {
+            super(bytes, CLASS_BYTES_RQ);
+            this.name = name;
+        }
+    }
+
+    private static void putClassBytes(String binaryName, byte[] bytes) {
+        java.lang.ref.Reference<? extends byte[]> ref;
+        while ((ref = CLASS_BYTES_RQ.poll()) != null) {
+            if (ref instanceof ClassBytesRef cbr) {
+                CLASS_BYTES.remove(cbr.name, cbr);
+            }
+        }
+        if (binaryName != null && bytes != null) {
+            CLASS_BYTES.put(binaryName, new ClassBytesRef(binaryName, bytes));
+        }
+    }
 
     public static byte[] getDefinedClassBytes(String binaryName) {
-        return binaryName != null ? CLASS_BYTES.get(binaryName) : null;
+        if (binaryName == null) return null;
+        ClassBytesRef ref = CLASS_BYTES.get(binaryName);
+        return ref != null ? ref.get() : null;
     }
 
     public static synchronized Class<?> defineRawClass(String binaryName, byte[] bytes) {
-        CLASS_BYTES.put(binaryName, bytes);
+        putClassBytes(binaryName, bytes);
         Class<?> existing = LOADER.findAlreadyLoaded(binaryName);
         if (existing != null) return existing;
         Class<?> defined = LOADER.define(binaryName, bytes);
@@ -129,7 +152,7 @@ public final class TypeFactory {
     }
 
     private static synchronized Class<?> defineReloadableClass(String binaryName, byte[] bytes) {
-        CLASS_BYTES.put(binaryName, bytes);
+        putClassBytes(binaryName, bytes);
         Class<?> cls;
         if (LOADER.findAlreadyLoaded(binaryName) == null) {
             cls = LOADER.define(binaryName, bytes);
@@ -157,7 +180,7 @@ public final class TypeFactory {
         }
 
         Class<?> define(String binaryName, byte[] bytes) {
-            CLASS_BYTES.put(binaryName, bytes);
+            putClassBytes(binaryName, bytes);
             return defineClass(binaryName, bytes, 0, bytes.length);
         }
 
@@ -459,7 +482,7 @@ public final class TypeFactory {
             cw.addAbstractMethod(m.name(), methodDesc(m.returnType(), m.paramTypes()));
         }
         byte[] bytes = cw.toByteArray();
-        CLASS_BYTES.put(binaryName, bytes);
+        putClassBytes(binaryName, bytes);
         GenClass.writeClassFileIfCompiling(binaryName, bytes);
         return defineReloadableClass(binaryName, bytes);
     }

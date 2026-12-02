@@ -4014,6 +4014,30 @@
         (finally
           (doseq [f (reverse (file-seq tmp))] (.delete f)))))))
 
+(deftest memory-footprint-test
+  (testing "Weak-referenced Keyword.TABLE allows GC of dynamic keywords while preserving identity"
+    (let [k1 (keyword "mem-live-kw-test")
+          k2 (keyword "mem-live-kw-test")]
+      (is (identical? k1 k2))
+      (is (identical? k1 (find-keyword "mem-live-kw-test"))))
+    (let [dyn-name (str "mem-ephemeral-kw-" (System/nanoTime))
+          wr (java.lang.ref.WeakReference. (keyword dyn-name))]
+      ;; Trigger GC to collect unreferenced dynamic keyword
+      (loop [i 0]
+        (when (and (< i 20) (some? (.get wr)))
+          (System/gc)
+          (Thread/sleep 10)
+          (recur (inc i))))
+      (is (nil? (.get wr)))
+      (is (nil? (find-keyword dyn-name)))))
+
+  (testing "Zero-capture closures do not allocate captured Object[][] arrays"
+    (let [f (eval '(fn [x] (+ x 1)))
+          cf (cljl.BytecodeJIT/extractCompiledFn f)]
+      (is (some? cf))
+      (is (nil? (.getCaptured cf)))
+      (is (= 42 (f 41))))))
+
 (def summary (run-tests))
 (when (or (pos? (:fail summary)) (pos? (:error summary)))
   (System/exit 1))

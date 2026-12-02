@@ -2106,20 +2106,31 @@ public final class Compiler {
             fnScope.recurTargets.pop();
         }
 
-        int[] capParentSlots = new int[fnScope.capturedParentSlots.size()];
-        int[] capLocalSlots = new int[fnScope.capturedParentSlots.size()];
-        int idx = 0;
-        for (Map.Entry<Symbol, Integer> e : fnScope.capturedBySymbol.entrySet()) {
-            capLocalSlots[idx] = e.getValue();
-            capParentSlots[idx] = parentScope.resolveLocal(e.getKey());
-            idx++;
+        int capCount = fnScope.capturedParentSlots.size();
+        int[] capParentSlots = capCount == 0 ? EMPTY_INTS : new int[capCount];
+        int[] capLocalSlots = capCount == 0 ? EMPTY_INTS : new int[capCount];
+        if (capCount > 0) {
+            int idx = 0;
+            for (Map.Entry<Symbol, Integer> e : fnScope.capturedBySymbol.entrySet()) {
+                capLocalSlots[idx] = e.getValue();
+                capParentSlots[idx] = parentScope.resolveLocal(e.getKey());
+                idx++;
+            }
         }
 
-        ValType[] slotHints = fnScope.slotHints.toArray(new ValType[0]);
-        ValType[] paramHints = new ValType[totalParamSlots];
+        ValType[] rawSlotHints = fnScope.slotHints.toArray(new ValType[0]);
+        ValType[] paramHints = totalParamSlots == 0 ? EMPTY_VAL_TYPES : new ValType[totalParamSlots];
         for (int i = 0; i < totalParamSlots; i++) {
-            paramHints[i] = slotHints[paramSlots[i]];
+            paramHints[i] = rawSlotHints[paramSlots[i]];
         }
+        boolean anyNonAnyHint = false;
+        for (ValType vt : rawSlotHints) {
+            if (vt != ValType.ANY) {
+                anyNonAnyHint = true;
+                break;
+            }
+        }
+        ValType[] slotHints = anyNonAnyHint ? rawSlotHints : null;
         ValType returnHint = extractTagHint(fnName);
         if (returnHint == ValType.ANY) {
             returnHint = extractTagHint(rawParams);
@@ -2130,7 +2141,7 @@ public final class Compiler {
                 isVariadic,
                 selfSlot,
                 paramSlots,
-                capParentSlots,
+                capCount == 0 ? EMPTY_INTS : capParentSlots,
                 capLocalSlots,
                 fnScope.maxSlots,
                 fnScope.fnRecurUsed,
@@ -3715,16 +3726,30 @@ public final class Compiler {
         return (s != null && !s.isEmpty() && !"NO_SOURCE_PATH".equals(s)) ? s : "NO_SOURCE_FILE";
     }
 
+    private static final int[] EMPTY_INTS = new int[0];
+    private static final ValType[] EMPTY_VAL_TYPES = new ValType[0];
+
     public static final class FnNode extends Node {
+        private static final java.lang.invoke.VarHandle JIT_CALLS_VH;
+        static {
+            try {
+                JIT_CALLS_VH = java.lang.invoke.MethodHandles.lookup()
+                        .findVarHandle(FnNode.class, "jitCalls", int.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         public final String name;
         public final boolean isNamed;
         public final FnMethod[] fixedMethods;
         public final FnMethod variadicMethod;
         public final String sourceFile;
         public final Var ownerVar;
+        public final boolean hasCaptures;
         public volatile java.lang.invoke.MethodHandle cachedJitCtorMH;
         public volatile boolean jitCacheFailed;
-        public final AtomicInteger jitCalls = new AtomicInteger(0);
+        private volatile int jitCalls;
 
         public FnNode(String name, boolean isNamed, FnMethod[] fixedMethods, FnMethod variadicMethod) {
             this(name, isNamed, fixedMethods, variadicMethod, null);
@@ -3737,27 +3762,44 @@ public final class Compiler {
             this.variadicMethod = variadicMethod;
             this.sourceFile = currentSourceFile();
             this.ownerVar = ownerVar;
+            boolean caps = variadicMethod != null && variadicMethod.capturedParentSlots.length > 0;
+            if (!caps) {
+                for (FnMethod m : fixedMethods) {
+                    if (m != null && m.capturedParentSlots.length > 0) {
+                        caps = true;
+                        break;
+                    }
+                }
+            }
+            this.hasCaptures = caps;
+        }
+
+        int incrementJitCalls() {
+            return (int) JIT_CALLS_VH.getAndAdd(this, 1) + 1;
         }
 
         @Override
         public Object eval(Object[] outerFrame) {
-            Object[][] captured = new Object[fixedMethods.length + 1][];
-            for (int i = 0; i < fixedMethods.length; i++) {
-                FnMethod m = fixedMethods[i];
-                if (m != null && m.capturedParentSlots.length > 0) {
-                    Object[] caps = new Object[m.capturedParentSlots.length];
-                    for (int j = 0; j < caps.length; j++) {
-                        caps[j] = outerFrame[m.capturedParentSlots[j]];
+            Object[][] captured = null;
+            if (hasCaptures) {
+                captured = new Object[fixedMethods.length + 1][];
+                for (int i = 0; i < fixedMethods.length; i++) {
+                    FnMethod m = fixedMethods[i];
+                    if (m != null && m.capturedParentSlots.length > 0) {
+                        Object[] caps = new Object[m.capturedParentSlots.length];
+                        for (int j = 0; j < caps.length; j++) {
+                            caps[j] = outerFrame[m.capturedParentSlots[j]];
+                        }
+                        captured[i] = caps;
                     }
-                    captured[i] = caps;
                 }
-            }
-            if (variadicMethod != null && variadicMethod.capturedParentSlots.length > 0) {
-                Object[] caps = new Object[variadicMethod.capturedParentSlots.length];
-                for (int j = 0; j < caps.length; j++) {
-                    caps[j] = outerFrame[variadicMethod.capturedParentSlots[j]];
+                if (variadicMethod != null && variadicMethod.capturedParentSlots.length > 0) {
+                    Object[] caps = new Object[variadicMethod.capturedParentSlots.length];
+                    for (int j = 0; j < caps.length; j++) {
+                        caps[j] = outerFrame[variadicMethod.capturedParentSlots[j]];
+                    }
+                    captured[fixedMethods.length] = caps;
                 }
-                captured[fixedMethods.length] = caps;
             }
             CompiledFn cf = new CompiledFn(name, isNamed, fixedMethods, variadicMethod, captured, null, sourceFile, this);
             if (ownerVar != null) cf.setOwnerVar(ownerVar);
@@ -3777,7 +3819,36 @@ public final class Compiler {
         private static final long serialVersionUID = 1L;
         private static final int JIT_THRESHOLD = 16;
         private static final AtomicInteger SERIAL_ID_GEN__ = new AtomicInteger(0);
-        private static final ConcurrentHashMap<Integer, CompiledFn> SERIAL_TEMPLATES__ = new ConcurrentHashMap<>();
+        private static final java.lang.ref.ReferenceQueue<CompiledFn> SERIAL_TEMPLATES_RQ__ =
+                new java.lang.ref.ReferenceQueue<>();
+        private static final ConcurrentHashMap<Integer, TemplateRef> SERIAL_TEMPLATES__ = new ConcurrentHashMap<>();
+        private static final java.lang.invoke.VarHandle CALLS_VH__;
+
+        static {
+            try {
+                CALLS_VH__ = java.lang.invoke.MethodHandles.lookup()
+                        .findVarHandle(CompiledFn.class, "calls__", int.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
+        private static final class TemplateRef extends java.lang.ref.SoftReference<CompiledFn> {
+            final Integer id;
+            TemplateRef(Integer id, CompiledFn fn) {
+                super(fn, SERIAL_TEMPLATES_RQ__);
+                this.id = id;
+            }
+        }
+
+        private static void expungeSerialTemplates() {
+            java.lang.ref.Reference<? extends CompiledFn> ref;
+            while ((ref = SERIAL_TEMPLATES_RQ__.poll()) != null) {
+                if (ref instanceof TemplateRef tr) {
+                    SERIAL_TEMPLATES__.remove(tr.id, tr);
+                }
+            }
+        }
 
         private static final class SerializedCompiledFn implements java.io.Serializable {
             private static final long serialVersionUID = 1L;
@@ -3795,7 +3866,8 @@ public final class Compiler {
                 if (!Boolean.getBoolean("clojure.serializable.fns")) {
                     throw new java.io.NotSerializableException(CompiledFn.class.getName());
                 }
-                CompiledFn tpl = SERIAL_TEMPLATES__.get(templateId);
+                TemplateRef ref = SERIAL_TEMPLATES__.get(templateId);
+                CompiledFn tpl = ref != null ? ref.get() : null;
                 if (tpl == null) {
                     throw new java.io.InvalidObjectException("Unknown serialized fn template: " + templateId);
                 }
@@ -3810,8 +3882,9 @@ public final class Compiler {
             if (!Boolean.getBoolean("clojure.serializable.fns")) {
                 throw new java.io.NotSerializableException(getClass().getName());
             }
-            int id = SERIAL_ID_GEN__.incrementAndGet();
-            SERIAL_TEMPLATES__.put(id, this);
+            expungeSerialTemplates();
+            Integer id = SERIAL_ID_GEN__.incrementAndGet();
+            SERIAL_TEMPLATES__.put(id, new TemplateRef(id, this));
             return new SerializedCompiledFn(id, captured, __meta);
         }
 
@@ -3825,7 +3898,7 @@ public final class Compiler {
         private final FnNode originNode__;
         private volatile Var ownerVar__;
         private volatile Fn jitFn__;
-        private final AtomicInteger calls__ = new AtomicInteger(0);
+        private volatile int calls__;
         private volatile boolean jitAttempted__;
 
         public CompiledFn(
@@ -3967,7 +4040,9 @@ public final class Compiler {
                     return;
                 }
             }
-            int c = (origin != null ? origin.jitCalls : calls__).incrementAndGet();
+            int c = (origin != null)
+                    ? origin.incrementJitCalls()
+                    : ((int) CALLS_VH__.getAndAdd(this, 1) + 1);
             if (c < JIT_THRESHOLD && (c != 1 || !hasLoop())) {
                 return;
             }
