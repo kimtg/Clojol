@@ -32,16 +32,17 @@ do_build() {
   fi
 
   echo "[Clojol] Packaging $JAR..."
-  jar --create --file "$JAR" --main-class cljl.Main -C "$CLASSES_DIR" .
+  jar --create --no-compress --file "$JAR" --main-class cljl.Main -C "$CLASSES_DIR" .
 
   rm -f "$AOT" "$JSA"
+  AOT_TRAIN='(do (+ 1 2) (defn _aot [x] (loop [i 0 s 0] (if (< i x) (recur (inc i) (+ s i)) s))) (_aot 10) (->> (range 20) (map inc) (filter even?) (reduce +)) (let [m {:a 1 :b [2 3]} s #{1 2}] (pr-str (assoc m :c (conj s 3)))) (require '\''[clojure.string :as _s] '\''[clojure.set :as _set] '\''[clojure.walk :as _w] '\''[clojure.edn :as _e] '\''[clojure.java.io :as _io]) (_s/upper-case (name :hi)) (_set/union #{1} #{2}) (_w/postwalk identity {:a [1 2]}) (_e/read-string (pr-str {:a 1})) (_io/as-file (name :x)))'
   echo "[Clojol] Generating AOT cache $AOT..."
-  java -XX:AOTCacheOutput="$AOT" -jar "$JAR" -Srepro -Sdeps "{}" -e "(+ 1 2)" >/dev/null 2>&1 || true
+  java -XX:AOTCacheOutput="$AOT" -jar "$JAR" -Srepro -Sdeps "{}" -e "$AOT_TRAIN" >/dev/null 2>&1 || true
   if [ -f "$AOT" ]; then
     echo "[Clojol] AOT cache generated."
   else
     echo "[Clojol] Generating AppCDS archive $JSA..."
-    java -XX:ArchiveClassesAtExit="$JSA" -jar "$JAR" -Srepro -Sdeps "{}" -e "(+ 1 2)" >/dev/null 2>&1 || true
+    java -XX:ArchiveClassesAtExit="$JSA" -jar "$JAR" -Srepro -Sdeps "{}" -e "$AOT_TRAIN" >/dev/null 2>&1 || true
   fi
   echo "[Clojol] Build complete."
 }

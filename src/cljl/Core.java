@@ -28,6 +28,7 @@ public final class Core {
     private static volatile int doneMask = 0;
     private static int loadingMask = 0;
     private static final Set<String> LOADED_LIBS = ConcurrentHashMap.newKeySet();
+    private static final Symbol LOAD_SYM = Symbol.intern("load");
     public static volatile boolean coreRedefined = false;
     private static final java.util.concurrent.atomic.AtomicInteger CORE_REDEF_COUNT = new java.util.concurrent.atomic.AtomicInteger(0);
 
@@ -2688,7 +2689,7 @@ public final class Core {
         }
         if (LOADED_LIBS.contains(nsName) && Namespace.find(nsName) != null) return;
         if (isLibLoading(nsName)) return;
-        Var loadVar = RT.CLOJURE_NS.findInternedVar(Symbol.intern("load"));
+        Var loadVar = RT.CLOJURE_NS.findExistingInternedVar(LOAD_SYM);
         if (loadVar != null && loadVar.isBound()) {
             Object loadFn = loadVar.deref();
             if (loadFn instanceof Fn f && loadFn != CoreExtras.DEFAULT_LOAD_FN) {

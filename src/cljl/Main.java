@@ -122,8 +122,8 @@ public final class Main {
         }
 
         // Start any -Dclojure.server.<name>=... socket REPLs only if configured
-        for (String propName : System.getProperties().stringPropertyNames()) {
-            if (propName.startsWith("clojure.server.")) {
+        for (Object k : System.getProperties().keySet()) {
+            if (k instanceof String propName && propName.startsWith("clojure.server.")) {
                 ServerLib.startServersFromSystemProps();
                 break;
             }

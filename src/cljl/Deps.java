@@ -432,6 +432,21 @@ public final class Deps {
 
     @SuppressWarnings("unchecked")
     public static BasisResult resolveBasis(CliOptions opts) {
+        if (opts.srepro && (opts.sdeps == null || "{}".equals(opts.sdeps.trim()))
+                && opts.mode == Mode.DEFAULT_MAIN && opts.aliases.isEmpty()
+                && opts.scp == null && opts.sdepsFile == null
+                && !opts.spath && !opts.stree && !opts.strace
+                && !opts.sverbose && !opts.prepareOnly && opts.scommand == null
+                && !Files.isRegularFile(Path.of("deps.edn"))) {
+            String srcRoot = Path.of("").toAbsolutePath().normalize().resolve("src").toString();
+            return new BasisResult(
+                    srcRoot, Collections.singletonList(srcRoot),
+                    Collections.emptyList(), Collections.emptyList(),
+                    null, PersistentHashMap.EMPTY, PersistentHashMap.EMPTY,
+                    Collections.emptyList(), null, null, null, null,
+                    Collections.emptyList(), Collections.emptyMap(), null, Collections.emptyMap());
+        }
+
         Path projectDir = Path.of("").toAbsolutePath().normalize();
         Path configDir = getConfigDir();
         Path userDepsPath = configDir.resolve("deps.edn");

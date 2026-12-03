@@ -31,117 +31,152 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
     private static final ConcurrentHashMap<Symbol, Namespace> NAMESPACES = new ConcurrentHashMap<>();
     private static final Keyword PRIVATE_KW = Keyword.intern("private");
 
-    private static final Object[] DEFAULT_IMPORTS = {
-            Symbol.intern("AbstractMethodError"), AbstractMethodError.class,
-            Symbol.intern("Appendable"), Appendable.class,
-            Symbol.intern("ArithmeticException"), ArithmeticException.class,
-            Symbol.intern("ArrayIndexOutOfBoundsException"), ArrayIndexOutOfBoundsException.class,
-            Symbol.intern("ArrayStoreException"), ArrayStoreException.class,
-            Symbol.intern("AssertionError"), AssertionError.class,
-            Symbol.intern("AutoCloseable"), AutoCloseable.class,
-            Symbol.intern("BigDecimal"), java.math.BigDecimal.class,
-            Symbol.intern("BigInteger"), java.math.BigInteger.class,
-            Symbol.intern("Boolean"), Boolean.class,
-            Symbol.intern("BootstrapMethodError"), BootstrapMethodError.class,
-            Symbol.intern("Byte"), Byte.class,
-            Symbol.intern("Callable"), java.util.concurrent.Callable.class,
-            Symbol.intern("CharSequence"), CharSequence.class,
-            Symbol.intern("Character"), Character.class,
-            Symbol.intern("Character$Subset"), Character.Subset.class,
-            Symbol.intern("Character$UnicodeBlock"), Character.UnicodeBlock.class,
-            Symbol.intern("Character$UnicodeScript"), Character.UnicodeScript.class,
-            Symbol.intern("Class"), Class.class,
-            Symbol.intern("ClassCastException"), ClassCastException.class,
-            Symbol.intern("ClassCircularityError"), ClassCircularityError.class,
-            Symbol.intern("ClassFormatError"), ClassFormatError.class,
-            Symbol.intern("ClassLoader"), ClassLoader.class,
-            Symbol.intern("ClassNotFoundException"), ClassNotFoundException.class,
-            Symbol.intern("ClassValue"), ClassValue.class,
-            Symbol.intern("CloneNotSupportedException"), CloneNotSupportedException.class,
-            Symbol.intern("Cloneable"), Cloneable.class,
-            Symbol.intern("Comparable"), Comparable.class,
-            Symbol.intern("Compiler"), Compiler.class,
-            Symbol.intern("Deprecated"), Deprecated.class,
-            Symbol.intern("Double"), Double.class,
-            Symbol.intern("Enum"), Enum.class,
-            Symbol.intern("EnumConstantNotPresentException"), EnumConstantNotPresentException.class,
-            Symbol.intern("Error"), Error.class,
-            Symbol.intern("Exception"), Exception.class,
-            Symbol.intern("ExceptionInInitializerError"), ExceptionInInitializerError.class,
-            Symbol.intern("Float"), Float.class,
-            Symbol.intern("FunctionalInterface"), FunctionalInterface.class,
-            Symbol.intern("IllegalAccessError"), IllegalAccessError.class,
-            Symbol.intern("IllegalAccessException"), IllegalAccessException.class,
-            Symbol.intern("IllegalArgumentException"), IllegalArgumentException.class,
-            Symbol.intern("IllegalCallerException"), IllegalCallerException.class,
-            Symbol.intern("IllegalMonitorStateException"), IllegalMonitorStateException.class,
-            Symbol.intern("IllegalStateException"), IllegalStateException.class,
-            Symbol.intern("IllegalThreadStateException"), IllegalThreadStateException.class,
-            Symbol.intern("IncompatibleClassChangeError"), IncompatibleClassChangeError.class,
-            Symbol.intern("IndexOutOfBoundsException"), IndexOutOfBoundsException.class,
-            Symbol.intern("InheritableThreadLocal"), InheritableThreadLocal.class,
-            Symbol.intern("InstantiationError"), InstantiationError.class,
-            Symbol.intern("InstantiationException"), InstantiationException.class,
-            Symbol.intern("Integer"), Integer.class,
-            Symbol.intern("InternalError"), InternalError.class,
-            Symbol.intern("InterruptedException"), InterruptedException.class,
-            Symbol.intern("Iterable"), Iterable.class,
-            Symbol.intern("LayerInstantiationException"), LayerInstantiationException.class,
-            Symbol.intern("LinkageError"), LinkageError.class,
-            Symbol.intern("Long"), Long.class,
-            Symbol.intern("Math"), Math.class,
-            Symbol.intern("Module"), Module.class,
-            Symbol.intern("ModuleLayer"), ModuleLayer.class,
-            Symbol.intern("NegativeArraySizeException"), NegativeArraySizeException.class,
-            Symbol.intern("NoClassDefFoundError"), NoClassDefFoundError.class,
-            Symbol.intern("NoSuchFieldError"), NoSuchFieldError.class,
-            Symbol.intern("NoSuchFieldException"), NoSuchFieldException.class,
-            Symbol.intern("NoSuchMethodError"), NoSuchMethodError.class,
-            Symbol.intern("NoSuchMethodException"), NoSuchMethodException.class,
-            Symbol.intern("NullPointerException"), NullPointerException.class,
-            Symbol.intern("Number"), Number.class,
-            Symbol.intern("NumberFormatException"), NumberFormatException.class,
-            Symbol.intern("Object"), Object.class,
-            Symbol.intern("OutOfMemoryError"), OutOfMemoryError.class,
-            Symbol.intern("Override"), Override.class,
-            Symbol.intern("Package"), Package.class,
-            Symbol.intern("Process"), Process.class,
-            Symbol.intern("ProcessBuilder"), ProcessBuilder.class,
-            Symbol.intern("ProcessHandle"), ProcessHandle.class,
-            Symbol.intern("Readable"), Readable.class,
-            Symbol.intern("ReflectiveOperationException"), ReflectiveOperationException.class,
-            Symbol.intern("Runnable"), Runnable.class,
-            Symbol.intern("Runtime"), Runtime.class,
-            Symbol.intern("RuntimeException"), RuntimeException.class,
-            Symbol.intern("RuntimePermission"), RuntimePermission.class,
-            Symbol.intern("SafeVarargs"), SafeVarargs.class,
-            Symbol.intern("SecurityException"), SecurityException.class,
-            Symbol.intern("Short"), Short.class,
-            Symbol.intern("StackOverflowError"), StackOverflowError.class,
-            Symbol.intern("StackTraceElement"), StackTraceElement.class,
-            Symbol.intern("StackWalker"), StackWalker.class,
-            Symbol.intern("StrictMath"), StrictMath.class,
-            Symbol.intern("String"), String.class,
-            Symbol.intern("StringBuffer"), StringBuffer.class,
-            Symbol.intern("StringBuilder"), StringBuilder.class,
-            Symbol.intern("StringIndexOutOfBoundsException"), StringIndexOutOfBoundsException.class,
-            Symbol.intern("SuppressWarnings"), SuppressWarnings.class,
-            Symbol.intern("System"), System.class,
-            Symbol.intern("Thread"), Thread.class,
-            Symbol.intern("Thread$State"), Thread.State.class,
-            Symbol.intern("Thread$UncaughtExceptionHandler"), Thread.UncaughtExceptionHandler.class,
-            Symbol.intern("ThreadGroup"), ThreadGroup.class,
-            Symbol.intern("ThreadLocal"), ThreadLocal.class,
-            Symbol.intern("Throwable"), Throwable.class,
-            Symbol.intern("TypeNotPresentException"), TypeNotPresentException.class,
-            Symbol.intern("UnknownError"), UnknownError.class,
-            Symbol.intern("UnsatisfiedLinkError"), UnsatisfiedLinkError.class,
-            Symbol.intern("UnsupportedClassVersionError"), UnsupportedClassVersionError.class,
-            Symbol.intern("UnsupportedOperationException"), UnsupportedOperationException.class,
-            Symbol.intern("VerifyError"), VerifyError.class,
-            Symbol.intern("VirtualMachineError"), VirtualMachineError.class,
-            Symbol.intern("Void"), Void.class
+    private static final String[] DEFAULT_IMPORT_NAMES = {
+            "AbstractMethodError", "Appendable", "ArithmeticException", "ArrayIndexOutOfBoundsException",
+            "ArrayStoreException", "AssertionError", "AutoCloseable", "BigDecimal", "BigInteger",
+            "Boolean", "BootstrapMethodError", "Byte", "Callable", "CharSequence", "Character",
+            "Character$Subset", "Character$UnicodeBlock", "Character$UnicodeScript", "Class",
+            "ClassCastException", "ClassCircularityError", "ClassFormatError", "ClassLoader",
+            "ClassNotFoundException", "ClassValue", "CloneNotSupportedException", "Cloneable",
+            "Comparable", "Compiler", "Deprecated", "Double", "Enum",
+            "EnumConstantNotPresentException", "Error", "Exception", "ExceptionInInitializerError",
+            "Float", "FunctionalInterface", "IllegalAccessError", "IllegalAccessException",
+            "IllegalArgumentException", "IllegalCallerException", "IllegalMonitorStateException",
+            "IllegalStateException", "IllegalThreadStateException", "IncompatibleClassChangeError",
+            "IndexOutOfBoundsException", "InheritableThreadLocal", "InstantiationError",
+            "InstantiationException", "Integer", "InternalError", "InterruptedException",
+            "Iterable", "LayerInstantiationException", "LinkageError", "Long", "Math", "Module",
+            "ModuleLayer", "NegativeArraySizeException", "NoClassDefFoundError", "NoSuchFieldError",
+            "NoSuchFieldException", "NoSuchMethodError", "NoSuchMethodException",
+            "NullPointerException", "Number", "NumberFormatException", "Object",
+            "OutOfMemoryError", "Override", "Package", "Process", "ProcessBuilder",
+            "ProcessHandle", "Readable", "ReflectiveOperationException", "Runnable", "Runtime",
+            "RuntimeException", "RuntimePermission", "SafeVarargs", "SecurityException", "Short",
+            "StackOverflowError", "StackTraceElement", "StackWalker", "StrictMath", "String",
+            "StringBuffer", "StringBuilder", "StringIndexOutOfBoundsException", "SuppressWarnings",
+            "System", "Thread", "Thread$State", "Thread$UncaughtExceptionHandler", "ThreadGroup",
+            "ThreadLocal", "Throwable", "TypeNotPresentException", "UnknownError",
+            "UnsatisfiedLinkError", "UnsupportedClassVersionError", "UnsupportedOperationException",
+            "VerifyError", "VirtualMachineError", "Void"
     };
+
+    private static Class<?> resolveDefaultImport(String name) {
+        if (name == null || name.isEmpty()) return null;
+        char c = name.charAt(0);
+        if (c < 'A' || c > 'Z') return null;
+        return switch (name) {
+            case "AbstractMethodError" -> AbstractMethodError.class;
+            case "Appendable" -> Appendable.class;
+            case "ArithmeticException" -> ArithmeticException.class;
+            case "ArrayIndexOutOfBoundsException" -> ArrayIndexOutOfBoundsException.class;
+            case "ArrayStoreException" -> ArrayStoreException.class;
+            case "AssertionError" -> AssertionError.class;
+            case "AutoCloseable" -> AutoCloseable.class;
+            case "BigDecimal" -> java.math.BigDecimal.class;
+            case "BigInteger" -> java.math.BigInteger.class;
+            case "Boolean" -> Boolean.class;
+            case "BootstrapMethodError" -> BootstrapMethodError.class;
+            case "Byte" -> Byte.class;
+            case "Callable" -> java.util.concurrent.Callable.class;
+            case "CharSequence" -> CharSequence.class;
+            case "Character" -> Character.class;
+            case "Character$Subset" -> Character.Subset.class;
+            case "Character$UnicodeBlock" -> Character.UnicodeBlock.class;
+            case "Character$UnicodeScript" -> Character.UnicodeScript.class;
+            case "Class" -> Class.class;
+            case "ClassCastException" -> ClassCastException.class;
+            case "ClassCircularityError" -> ClassCircularityError.class;
+            case "ClassFormatError" -> ClassFormatError.class;
+            case "ClassLoader" -> ClassLoader.class;
+            case "ClassNotFoundException" -> ClassNotFoundException.class;
+            case "ClassValue" -> ClassValue.class;
+            case "CloneNotSupportedException" -> CloneNotSupportedException.class;
+            case "Cloneable" -> Cloneable.class;
+            case "Comparable" -> Comparable.class;
+            case "Compiler" -> Compiler.class;
+            case "Deprecated" -> Deprecated.class;
+            case "Double" -> Double.class;
+            case "Enum" -> Enum.class;
+            case "EnumConstantNotPresentException" -> EnumConstantNotPresentException.class;
+            case "Error" -> Error.class;
+            case "Exception" -> Exception.class;
+            case "ExceptionInInitializerError" -> ExceptionInInitializerError.class;
+            case "Float" -> Float.class;
+            case "FunctionalInterface" -> FunctionalInterface.class;
+            case "IllegalAccessError" -> IllegalAccessError.class;
+            case "IllegalAccessException" -> IllegalAccessException.class;
+            case "IllegalArgumentException" -> IllegalArgumentException.class;
+            case "IllegalCallerException" -> IllegalCallerException.class;
+            case "IllegalMonitorStateException" -> IllegalMonitorStateException.class;
+            case "IllegalStateException" -> IllegalStateException.class;
+            case "IllegalThreadStateException" -> IllegalThreadStateException.class;
+            case "IncompatibleClassChangeError" -> IncompatibleClassChangeError.class;
+            case "IndexOutOfBoundsException" -> IndexOutOfBoundsException.class;
+            case "InheritableThreadLocal" -> InheritableThreadLocal.class;
+            case "InstantiationError" -> InstantiationError.class;
+            case "InstantiationException" -> InstantiationException.class;
+            case "Integer" -> Integer.class;
+            case "InternalError" -> InternalError.class;
+            case "InterruptedException" -> InterruptedException.class;
+            case "Iterable" -> Iterable.class;
+            case "LayerInstantiationException" -> LayerInstantiationException.class;
+            case "LinkageError" -> LinkageError.class;
+            case "Long" -> Long.class;
+            case "Math" -> Math.class;
+            case "Module" -> Module.class;
+            case "ModuleLayer" -> ModuleLayer.class;
+            case "NegativeArraySizeException" -> NegativeArraySizeException.class;
+            case "NoClassDefFoundError" -> NoClassDefFoundError.class;
+            case "NoSuchFieldError" -> NoSuchFieldError.class;
+            case "NoSuchFieldException" -> NoSuchFieldException.class;
+            case "NoSuchMethodError" -> NoSuchMethodError.class;
+            case "NoSuchMethodException" -> NoSuchMethodException.class;
+            case "NullPointerException" -> NullPointerException.class;
+            case "Number" -> Number.class;
+            case "NumberFormatException" -> NumberFormatException.class;
+            case "Object" -> Object.class;
+            case "OutOfMemoryError" -> OutOfMemoryError.class;
+            case "Override" -> Override.class;
+            case "Package" -> Package.class;
+            case "Process" -> Process.class;
+            case "ProcessBuilder" -> ProcessBuilder.class;
+            case "ProcessHandle" -> ProcessHandle.class;
+            case "Readable" -> Readable.class;
+            case "ReflectiveOperationException" -> ReflectiveOperationException.class;
+            case "Runnable" -> Runnable.class;
+            case "Runtime" -> Runtime.class;
+            case "RuntimeException" -> RuntimeException.class;
+            case "RuntimePermission" -> RuntimePermission.class;
+            case "SafeVarargs" -> SafeVarargs.class;
+            case "SecurityException" -> SecurityException.class;
+            case "Short" -> Short.class;
+            case "StackOverflowError" -> StackOverflowError.class;
+            case "StackTraceElement" -> StackTraceElement.class;
+            case "StackWalker" -> StackWalker.class;
+            case "StrictMath" -> StrictMath.class;
+            case "String" -> String.class;
+            case "StringBuffer" -> StringBuffer.class;
+            case "StringBuilder" -> StringBuilder.class;
+            case "StringIndexOutOfBoundsException" -> StringIndexOutOfBoundsException.class;
+            case "SuppressWarnings" -> SuppressWarnings.class;
+            case "System" -> System.class;
+            case "Thread" -> Thread.class;
+            case "Thread$State" -> Thread.State.class;
+            case "Thread$UncaughtExceptionHandler" -> Thread.UncaughtExceptionHandler.class;
+            case "ThreadGroup" -> ThreadGroup.class;
+            case "ThreadLocal" -> ThreadLocal.class;
+            case "Throwable" -> Throwable.class;
+            case "TypeNotPresentException" -> TypeNotPresentException.class;
+            case "UnknownError" -> UnknownError.class;
+            case "UnsatisfiedLinkError" -> UnsatisfiedLinkError.class;
+            case "UnsupportedClassVersionError" -> UnsupportedClassVersionError.class;
+            case "UnsupportedOperationException" -> UnsupportedOperationException.class;
+            case "VerifyError" -> VerifyError.class;
+            case "VirtualMachineError" -> VirtualMachineError.class;
+            case "Void" -> Void.class;
+            default -> null;
+        };
+    }
 
     private static final class MacroAdapterFn extends Fn.NamedFn {
         private final Fn fn;
@@ -186,23 +221,18 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
     private volatile Namespace virtualReferNs;
     private volatile Set<Symbol> virtualExcluded;
     private volatile boolean virtualMaterialized;
+    private volatile Set<Symbol> defaultImportsExcluded;
+    private volatile boolean defaultImportsMaterialized;
 
     private Namespace(Symbol name) {
         this.name = name;
         this.meta = name.meta();
-        int cap = "clojure.core".equals(name.name) ? 1024 : 64;
+        int cap = "clojure.core".equals(name.name) ? 1024 : 16;
         this.mappings = new ConcurrentHashMap<>(cap);
-        importDefaultClasses();
     }
 
     void setLazyLoader(LazyLoader loader) {
         this.lazyLoader = loader;
-    }
-
-    private void importDefaultClasses() {
-        for (int i = 0; i < DEFAULT_IMPORTS.length; i += 2) {
-            mappings.put((Symbol) DEFAULT_IMPORTS[i], DEFAULT_IMPORTS[i + 1]);
-        }
     }
 
     public static Namespace findOrCreate(Symbol name) {
@@ -379,6 +409,8 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
         Symbol key = sym.withMeta(null);
         Set<Symbol> excl = this.virtualExcluded;
         if (excl != null) excl.remove(key);
+        Set<Symbol> defExcl = this.defaultImportsExcluded;
+        if (defExcl != null) defExcl.remove(key);
         mappings.put(key, c);
         return c;
     }
@@ -414,6 +446,15 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
         Symbol key = name.withMeta(null);
         Object o = mappings.get(key);
         if (o != null) return o;
+        if (!defaultImportsMaterialized) {
+            Class<?> defCls = resolveDefaultImport(key.name);
+            if (defCls != null) {
+                Set<Symbol> defExcl = this.defaultImportsExcluded;
+                if (defExcl == null || !defExcl.contains(key)) {
+                    return defCls;
+                }
+            }
+        }
         LazyLoader ll = this.lazyLoader;
         if (ll != null && ll.loadSymbol(key)) {
             o = mappings.get(key);
@@ -446,9 +487,28 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
         return null;
     }
 
+    public Var findExistingInternedVar(Symbol sym) {
+        Symbol key = sym.withMeta(null);
+        Object o = mappings.get(key);
+        return (o instanceof Var v && v.ns == this) ? v : null;
+    }
+
     public void unmap(Symbol sym) {
         Symbol key = sym.withMeta(null);
         mappings.remove(key);
+        if (!defaultImportsMaterialized && resolveDefaultImport(key.name) != null) {
+            Set<Symbol> defExcl = this.defaultImportsExcluded;
+            if (defExcl == null) {
+                synchronized (this) {
+                    defExcl = this.defaultImportsExcluded;
+                    if (defExcl == null) {
+                        defExcl = ConcurrentHashMap.newKeySet();
+                        this.defaultImportsExcluded = defExcl;
+                    }
+                }
+            }
+            defExcl.add(key);
+        }
         if (virtualReferNs != null && !virtualMaterialized) {
             Set<Symbol> excl = this.virtualExcluded;
             if (excl == null) {
@@ -465,6 +525,23 @@ public final class Namespace extends clojure.lang.Namespace implements IMeta, IR
     }
 
     private void materializeIfNeeded() {
+        if (!defaultImportsMaterialized) {
+            synchronized (this) {
+                if (!defaultImportsMaterialized) {
+                    Set<Symbol> defExcl = this.defaultImportsExcluded;
+                    for (String n : DEFAULT_IMPORT_NAMES) {
+                        Symbol s = Symbol.intern(n);
+                        if (defExcl != null && defExcl.contains(s)) continue;
+                        Class<?> c = resolveDefaultImport(n);
+                        if (c != null) {
+                            mappings.putIfAbsent(s, c);
+                        }
+                    }
+                    this.defaultImportsMaterialized = true;
+                    this.defaultImportsExcluded = null;
+                }
+            }
+        }
         LazyLoader ll = this.lazyLoader;
         if (ll != null) {
             synchronized (this) {

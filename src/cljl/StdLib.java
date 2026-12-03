@@ -22,6 +22,178 @@ public final class StdLib {
 
     private static final Set<String> LOADED = ConcurrentHashMap.newKeySet();
 
+    private static final Object NOT_FOUND = new Object();
+
+    private static final Keyword K_APPEND = Keyword.intern("append");
+    private static final Keyword K_TEST = Keyword.intern("test");
+    private static final Keyword K_PASS = Keyword.intern("pass");
+    private static final Keyword K_FAIL = Keyword.intern("fail");
+    private static final Keyword K_ERROR = Keyword.intern("error");
+    private static final Keyword K_TYPE = Keyword.intern("type");
+    private static final Keyword K_ONCE = Keyword.intern("once");
+    private static final Keyword K_EACH = Keyword.intern("each");
+    private static final Keyword K_ONCE_FIXTURES = Keyword.intern("clojure.test", "once-fixtures");
+    private static final Keyword K_EACH_FIXTURES = Keyword.intern("clojure.test", "each-fixtures");
+    private static final Keyword K_BEGIN_TEST_NS = Keyword.intern("begin-test-ns");
+    private static final Keyword K_END_TEST_NS = Keyword.intern("end-test-ns");
+    private static final Keyword K_BEGIN_TEST_VAR = Keyword.intern("begin-test-var");
+    private static final Keyword K_END_TEST_VAR = Keyword.intern("end-test-var");
+    private static final Keyword K_SUMMARY = Keyword.intern("summary");
+    private static final Keyword K_NS = Keyword.intern("ns");
+    private static final Keyword K_VAR = Keyword.intern("var");
+    private static final Keyword K_MESSAGE = Keyword.intern("message");
+    private static final Keyword K_EXPECTED = Keyword.intern("expected");
+    private static final Keyword K_ACTUAL = Keyword.intern("actual");
+    private static final Keyword K_FILE = Keyword.intern("file");
+    private static final Keyword K_LINE = Keyword.intern("line");
+    private static final Keyword K_DOC = Keyword.intern("doc");
+
+    private static final Fn KW_KEYS_FN = new StdFn1(13, "kw-keys");
+    private static final Fn STR_KEYS_FN = new StdFn1(15, "str-keys");
+    private static final Fn POSTWALK_DEMO_FN = new StdFn1(17, "postwalk-demo-fn");
+    private static final Fn PREWALK_DEMO_FN = new StdFn1(19, "prewalk-demo-fn");
+    private static final Fn IDENTITY_FN = new StdFn1(21, "id");
+    private static final Fn DEFAULT_FIXTURE_FN = new StdFn1(40, "default-fixture");
+
+    private static volatile Var testCountersVar;
+    private static volatile Var testVarsVar;
+    private static volatile Var testContextsVar;
+    private static volatile Var testOutVar;
+    private static volatile Var testReportVar;
+    private static volatile Fn composeFixturesFn;
+    private static volatile Fn joinFixturesFn;
+    private static volatile Fn testVarFn;
+    private static volatile Fn testVarsFn;
+    private static volatile Fn testAllVarsFn;
+    private static volatile Fn testNsFn;
+
+    private static final class StdFn0 extends Fn.NamedFn {
+        private final int id;
+        StdFn0(int id, String name) { super(name); this.id = id; }
+        @Override public Object invoke() { return call0(id); }
+    }
+
+    private static final class StdFn1 extends Fn.NamedFn {
+        private final int id;
+        StdFn1(int id, String name) { super(name); this.id = id; }
+        @Override public Object invoke(Object a) { return call1(id, a); }
+    }
+
+    private static final class StdFn2 extends Fn.NamedFn {
+        private final int id;
+        StdFn2(int id, String name) { super(name); this.id = id; }
+        @Override public Object invoke(Object a, Object b) { return call2(id, a, b); }
+    }
+
+    private static final class StdFn3 extends Fn.NamedFn {
+        private final int id;
+        StdFn3(int id, String name) { super(name); this.id = id; }
+        @Override public Object invoke(Object a, Object b, Object c) { return call3(id, a, b, c); }
+    }
+
+    private static final class StdFn01 extends Fn.NamedFn {
+        private final int id0, id1;
+        StdFn01(int id0, int id1, String name) { super(name); this.id0 = id0; this.id1 = id1; }
+        @Override public Object invoke() { return call0(id0); }
+        @Override public Object invoke(Object a) { return call1(id1, a); }
+    }
+
+    private static final class StdFn12 extends Fn.NamedFn {
+        private final int id1, id2;
+        StdFn12(int id1, int id2, String name) { super(name); this.id1 = id1; this.id2 = id2; }
+        @Override public Object invoke(Object a) { return call1(id1, a); }
+        @Override public Object invoke(Object a, Object b) { return call2(id2, a, b); }
+    }
+
+    private static final class StdFn23 extends Fn.NamedFn {
+        private final int id2, id3;
+        StdFn23(int id2, int id3, String name) { super(name); this.id2 = id2; this.id3 = id3; }
+        @Override public Object invoke(Object a, Object b) { return call2(id2, a, b); }
+        @Override public Object invoke(Object a, Object b, Object c) { return call3(id3, a, b, c); }
+    }
+
+    private static final class StdFnV extends Fn.NamedFn {
+        private final int id;
+        StdFnV(int id, String name) { super(name); this.id = id; }
+        @Override public Object invokeVarargs(Object[] args) { return callV(id, args); }
+    }
+
+    private static final class WalkInnerFn extends Fn.NamedFn {
+        private final boolean post;
+        private final Fn f;
+        WalkInnerFn(boolean post, Fn f) {
+            super(post ? "postwalk-inner" : "prewalk-inner");
+            this.post = post;
+            this.f = f;
+        }
+        @Override public Object invoke(Object x) { return post ? postwalkImpl(f, x) : prewalkImpl(f, x); }
+    }
+
+    private static final class ReplaceInnerFn extends Fn.NamedFn {
+        private final Object smap;
+        ReplaceInnerFn(String name, Object smap) { super(name); this.smap = smap; }
+        @Override public Object invoke(Object x) {
+            Object v = RT.get(smap, x, NOT_FOUND);
+            return v == NOT_FOUND ? x : v;
+        }
+    }
+
+    private static final class MacroexpandAllFn extends Fn.NamedFn {
+        private final Fn mxFn;
+        MacroexpandAllFn(Fn mxFn) { super("mx-all"); this.mxFn = mxFn; }
+        @Override public Object invoke(Object x) {
+            return x instanceof ISeq && mxFn != null ? mxFn.invoke(x) : x;
+        }
+    }
+
+    private static final class IncCounterFn extends Fn.NamedFn {
+        private final Object key;
+        IncCounterFn(Object key) { super("inc-c"); this.key = key; }
+        @Override public Object invoke(Object m) {
+            IPersistentMap pm = (IPersistentMap) m;
+            long cur = Numbers.toLong(pm.valAt(key, 0L));
+            return pm.assoc(key, cur + 1L);
+        }
+    }
+
+    private static final class InnerFixtureFn extends Fn.NamedFn {
+        private final Fn f2;
+        private final Object g;
+        InnerFixtureFn(Fn f2, Object g) { super("inner-fixture"); this.f2 = f2; this.g = g; }
+        @Override public Object invoke() { return f2.invoke(g); }
+    }
+
+    private static final class ComposedFixtureFn extends Fn.NamedFn {
+        private final Fn f1;
+        private final Fn f2;
+        ComposedFixtureFn(Fn f1, Fn f2) { super("composed-fixture"); this.f1 = f1; this.f2 = f2; }
+        @Override public Object invoke(Object g) { return f1.invoke(new InnerFixtureFn(f2, g)); }
+    }
+
+    private static final class RunNsVarsFn extends Fn.NamedFn {
+        private final Fn eachFixture;
+        private final List<Var> vars;
+        RunNsVarsFn(Fn eachFixture, List<Var> vars) {
+            super("run-ns-vars");
+            this.eachFixture = eachFixture;
+            this.vars = vars;
+        }
+        @Override public Object invoke() {
+            for (Var v : vars) {
+                if (RT.truthy(v.meta().valAt(K_TEST))) {
+                    eachFixture.invoke(new RunOneVarFn(v));
+                }
+            }
+            return null;
+        }
+    }
+
+    private static final class RunOneVarFn extends Fn.NamedFn {
+        private final Var v;
+        RunOneVarFn(Var v) { super("run-one-var"); this.v = v; }
+        @Override public Object invoke() { return testVarFn.invoke(v); }
+    }
+
     private StdLib() {}
 
     public static boolean ensureLoaded(String nsName) {
@@ -43,136 +215,27 @@ public final class StdLib {
         if (LOADED.contains("clojure.string")) return;
         Namespace ns = Namespace.findOrCreate("clojure.string");
 
-        ns.intern("blank?", Fn.of1("blank?", s -> s == null || s.toString().isBlank()));
-        ns.intern("capitalize", Fn.of1("capitalize", s -> {
-            String str = s.toString();
-            if (str.isEmpty()) return str;
-            return Character.toUpperCase(str.charAt(0)) + str.substring(1).toLowerCase(Locale.ROOT);
-        }));
-        ns.intern("ends-with?", Fn.of2("ends-with?", (s, suf) -> s.toString().endsWith(suf.toString())));
-        ns.intern("starts-with?", Fn.of2("starts-with?", (s, pre) -> s.toString().startsWith(pre.toString())));
-        ns.intern("includes?", Fn.of2("includes?", (s, sub) -> s.toString().contains(sub.toString())));
-        ns.intern("index-of", Fn.of23("index-of",
-                (s, val) -> {
-                    String str = s.toString();
-                    int idx = val instanceof Character c ? str.indexOf(c) : str.indexOf(val.toString());
-                    return idx < 0 ? null : (long) idx;
-                },
-                (s, val, from) -> {
-                    String str = s.toString();
-                    int f = (int) Numbers.toLong(from);
-                    int idx = val instanceof Character c ? str.indexOf(c, f) : str.indexOf(val.toString(), f);
-                    return idx < 0 ? null : (long) idx;
-                }));
-        ns.intern("last-index-of", Fn.of23("last-index-of",
-                (s, val) -> {
-                    String str = s.toString();
-                    int idx = val instanceof Character c ? str.lastIndexOf(c) : str.lastIndexOf(val.toString());
-                    return idx < 0 ? null : (long) idx;
-                },
-                (s, val, from) -> {
-                    String str = s.toString();
-                    int f = (int) Numbers.toLong(from);
-                    int idx = val instanceof Character c ? str.lastIndexOf(c, f) : str.lastIndexOf(val.toString(), f);
-                    return idx < 0 ? null : (long) idx;
-                }));
-        ns.intern("join", Fn.of12("join",
-                coll -> joinStrings("", coll),
-                (sep, coll) -> joinStrings(sep.toString(), coll)));
-        ns.intern("lower-case", Fn.of1("lower-case", s -> s.toString().toLowerCase(Locale.ROOT)));
-        ns.intern("upper-case", Fn.of1("upper-case", s -> s.toString().toUpperCase(Locale.ROOT)));
-        ns.intern("reverse", Fn.of1("reverse", s -> new StringBuilder(s.toString()).reverse().toString()));
-        ns.intern("trim", Fn.of1("trim", s -> s.toString().strip()));
-        ns.intern("triml", Fn.of1("triml", s -> s.toString().stripLeading()));
-        ns.intern("trimr", Fn.of1("trimr", s -> s.toString().stripTrailing()));
-        ns.intern("trim-newline", Fn.of1("trim-newline", s -> {
-            String str = s.toString();
-            int end = str.length();
-            while (end > 0 && (str.charAt(end - 1) == '\n' || str.charAt(end - 1) == '\r')) end--;
-            return str.substring(0, end);
-        }));
-        ns.intern("split", Fn.of23("split",
-                (s, re) -> PersistentVector.createOwning((Object[]) ((Pattern) re).split(s.toString())),
-                (s, re, limit) -> PersistentVector.createOwning((Object[]) ((Pattern) re).split(s.toString(), (int) Numbers.toLong(limit)))));
-        ns.intern("split-lines", Fn.of1("split-lines", s ->
-                PersistentVector.createOwning((Object[]) s.toString().split("\\r?\\n"))));
-        ns.intern("replace", Fn.of3("replace", (s, match, replacement) -> {
-            String str = s.toString();
-            if (match instanceof Character c && replacement instanceof Character rc) {
-                return str.replace(c, rc);
-            }
-            if (match instanceof CharSequence cs && replacement instanceof CharSequence rcs) {
-                return str.replace(cs, rcs);
-            }
-            if (match instanceof Pattern p) {
-                if (replacement instanceof Fn fn) {
-                    Matcher m = p.matcher(str);
-                    StringBuilder sb = new StringBuilder();
-                    while (m.find()) {
-                        int gc = m.groupCount();
-                        Object matchArg;
-                        if (gc == 0) {
-                            matchArg = m.group();
-                        } else {
-                            Object[] groups = new Object[gc + 1];
-                            for (int i = 0; i <= gc; i++) groups[i] = m.group(i);
-                            matchArg = PersistentVector.createOwning(groups);
-                        }
-                        m.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf(fn.invoke(matchArg))));
-                    }
-                    m.appendTail(sb);
-                    return sb.toString();
-                }
-                return p.matcher(str).replaceAll(replacement.toString());
-            }
-            throw new IllegalArgumentException("Invalid match type for replace: " + match);
-        }));
-        ns.intern("replace-first", Fn.of3("replace-first", (s, match, replacement) -> {
-            String str = s.toString();
-            if (match instanceof Character c && replacement instanceof Character rc) {
-                int idx = str.indexOf(c);
-                return idx < 0 ? str : str.substring(0, idx) + rc + str.substring(idx + 1);
-            }
-            if (match instanceof CharSequence cs) {
-                return Pattern.compile(Pattern.quote(cs.toString())).matcher(str)
-                        .replaceFirst(Matcher.quoteReplacement(replacement.toString()));
-            }
-            if (match instanceof Pattern p) {
-                if (replacement instanceof Fn fn) {
-                    Matcher m = p.matcher(str);
-                    if (!m.find()) return str;
-                    int gc = m.groupCount();
-                    Object matchArg;
-                    if (gc == 0) {
-                        matchArg = m.group();
-                    } else {
-                        Object[] groups = new Object[gc + 1];
-                        for (int i = 0; i <= gc; i++) groups[i] = m.group(i);
-                        matchArg = PersistentVector.createOwning(groups);
-                    }
-                    StringBuilder sb = new StringBuilder();
-                    m.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf(fn.invoke(matchArg))));
-                    m.appendTail(sb);
-                    return sb.toString();
-                }
-                return p.matcher(str).replaceFirst(replacement.toString());
-            }
-            throw new IllegalArgumentException("Invalid match type for replace-first: " + match);
-        }));
-        ns.intern("escape", Fn.of2("escape", (s, cmap) -> {
-            String str = s.toString();
-            StringBuilder sb = new StringBuilder(str.length());
-            Fn fn = cmap instanceof Fn f ? f : null;
-            for (int i = 0; i < str.length(); i++) {
-                char c = str.charAt(i);
-                Object rep = fn != null ? fn.invoke(c) : RT.get(cmap, c);
-                if (rep != null) sb.append(rep);
-                else sb.append(c);
-            }
-            return sb.toString();
-        }));
-        ns.intern("re-quote-replacement", Fn.of1("re-quote-replacement",
-                s -> Matcher.quoteReplacement(s.toString())));
+        ns.intern("blank?", new StdFn1(0, "blank?"));
+        ns.intern("capitalize", new StdFn1(1, "capitalize"));
+        ns.intern("ends-with?", new StdFn2(0, "ends-with?"));
+        ns.intern("starts-with?", new StdFn2(1, "starts-with?"));
+        ns.intern("includes?", new StdFn2(2, "includes?"));
+        ns.intern("index-of", new StdFn23(26, 3, "index-of"));
+        ns.intern("last-index-of", new StdFn23(27, 4, "last-index-of"));
+        ns.intern("join", new StdFn12(54, 22, "join"));
+        ns.intern("lower-case", new StdFn1(2, "lower-case"));
+        ns.intern("upper-case", new StdFn1(3, "upper-case"));
+        ns.intern("reverse", new StdFn1(4, "reverse"));
+        ns.intern("trim", new StdFn1(5, "trim"));
+        ns.intern("triml", new StdFn1(6, "triml"));
+        ns.intern("trimr", new StdFn1(7, "trimr"));
+        ns.intern("trim-newline", new StdFn1(8, "trim-newline"));
+        ns.intern("split", new StdFn23(28, 5, "split"));
+        ns.intern("split-lines", new StdFn1(9, "split-lines"));
+        ns.intern("replace", new StdFn3(0, "replace"));
+        ns.intern("replace-first", new StdFn3(1, "replace-first"));
+        ns.intern("escape", new StdFn2(3, "escape"));
+        ns.intern("re-quote-replacement", new StdFn1(10, "re-quote-replacement"));
 
         LOADED.add("clojure.string");
     }
@@ -229,137 +292,18 @@ public final class StdLib {
         if (LOADED.contains("clojure.set")) return;
         Namespace ns = Namespace.findOrCreate("clojure.set");
 
-        ns.intern("union", Fn.ofVarargs("union", args -> {
-            if (args.length == 0) return PersistentHashSet.EMPTY;
-            if (args.length == 1) return args[0];
-            PersistentHashSet.TransientHashSet t;
-            int startIdx = 0;
-            if (args[0] instanceof PersistentHashSet phs) {
-                t = phs.asTransient();
-                startIdx = 1;
-            } else {
-                t = PersistentHashSet.EMPTY.asTransient();
-            }
-            for (int i = startIdx; i < args.length; i++) {
-                for (ISeq s = RT.seq(args[i]); s != null; s = s.next()) t = t.conj(s.first());
-            }
-            return t.persistent();
-        }));
-        ns.intern("intersection", Fn.ofVarargs("intersection", args -> {
-            if (args.length == 0) throw new clojure.lang.ArityException(0, "clojure.set/intersection");
-            if (args.length == 1) return args[0];
-            if (args[0] == null) return PersistentHashSet.EMPTY;
-            for (int i = 1; i < args.length; i++) {
-                if (args[i] == null) return PersistentHashSet.EMPTY;
-            }
-            PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
-            for (ISeq s = RT.seq(args[0]); s != null; s = s.next()) {
-                Object elem = s.first();
-                boolean inAll = true;
-                for (int i = 1; i < args.length; i++) {
-                    boolean has = (args[i] instanceof Set<?> set) ? set.contains(elem) : RT.contains(args[i], elem);
-                    if (!has) {
-                        inAll = false;
-                        break;
-                    }
-                }
-                if (inAll) t = t.conj(elem);
-            }
-            return t.persistent();
-        }));
-        ns.intern("difference", Fn.ofVarargs("difference", args -> {
-            if (args.length == 0) return PersistentHashSet.EMPTY;
-            if (args[0] == null) return null;
-            Object result = args[0];
-            for (int i = 1; i < args.length; i++) {
-                for (ISeq s = RT.seq(args[i]); s != null; s = s.next()) {
-                    if (result instanceof PersistentHashSet phs) {
-                        result = phs.disjoin(s.first());
-                    } else if (result instanceof PersistentTreeSet pts) {
-                        result = pts.disjoin(s.first());
-                    } else {
-                        break;
-                    }
-                }
-            }
-            return result;
-        }));
-        ns.intern("select", Fn.of2("select", (pred, xset) -> {
-            Fn p = (Fn) pred;
-            PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
-            for (ISeq s = RT.seq(xset); s != null; s = s.next()) {
-                Object elem = s.first();
-                if (RT.truthy(p.invoke(elem))) t = t.conj(elem);
-            }
-            PersistentHashSet res = t.persistent();
-            if (xset instanceof IMeta im && im.meta() != null) res = res.withMeta(im.meta());
-            return res;
-        }));
-        ns.intern("subset?", Fn.of2("subset?", (s1, s2) -> {
-            if (s1 == null) return Boolean.TRUE;
-            if (s2 == null) return RT.count(s1) == 0 ? Boolean.TRUE : Boolean.FALSE;
-            if (RT.count(s1) > RT.count(s2)) return Boolean.FALSE;
-            for (ISeq s = RT.seq(s1); s != null; s = s.next()) {
-                boolean has = (s2 instanceof Set<?> set) ? set.contains(s.first()) : RT.contains(s2, s.first());
-                if (!has) return Boolean.FALSE;
-            }
-            return Boolean.TRUE;
-        }));
-        ns.intern("superset?", Fn.of2("superset?", (s1, s2) -> {
-            if (s2 == null) return Boolean.TRUE;
-            if (s1 == null) return RT.count(s2) == 0 ? Boolean.TRUE : Boolean.FALSE;
-            if (RT.count(s1) < RT.count(s2)) return Boolean.FALSE;
-            for (ISeq s = RT.seq(s2); s != null; s = s.next()) {
-                boolean has = (s1 instanceof Set<?> set) ? set.contains(s.first()) : RT.contains(s1, s.first());
-                if (!has) return Boolean.FALSE;
-            }
-            return Boolean.TRUE;
-        }));
-        ns.intern("map-invert", Fn.of1("map-invert", m -> {
-            PersistentHashMap.TransientHashMap t = PersistentHashMap.EMPTY.asTransient();
-            for (ISeq s = RT.seq(m); s != null; s = s.next()) {
-                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                t = t.assoc(e.getValue(), e.getKey());
-            }
-            return t.persistent();
-        }));
-        ns.intern("rename-keys", Fn.of2("rename-keys", (m, kmap) -> renameKeysImpl(m, kmap)));
-        ns.intern("project", Fn.of2("project", (xrel, ks) -> {
-            Set<Object> keySet = toKeySet(ks);
-            PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
-            for (ISeq s = RT.seq(xrel); s != null; s = s.next()) {
-                t = t.conj(selectKeysSet(s.first(), keySet));
-            }
-            PersistentHashSet res = t.persistent();
-            if (xrel instanceof IMeta im && im.meta() != null) res = res.withMeta(im.meta());
-            return res;
-        }));
-        ns.intern("rename", Fn.of2("rename", (xrel, kmap) -> {
-            PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
-            for (ISeq s = RT.seq(xrel); s != null; s = s.next()) {
-                t = t.conj(renameKeysImpl(s.first(), kmap));
-            }
-            PersistentHashSet res = t.persistent();
-            if (xrel instanceof IMeta im && im.meta() != null) res = res.withMeta(im.meta());
-            return res;
-        }));
-        ns.intern("index", Fn.of2("index", (xrel, ks) -> {
-            Set<Object> keySet = toKeySet(ks);
-            Map<Object, PersistentHashSet.TransientHashSet> groups = new LinkedHashMap<>();
-            for (ISeq s = RT.seq(xrel); s != null; s = s.next()) {
-                Object row = s.first();
-                Object ik = selectKeysSet(row, keySet);
-                groups.computeIfAbsent(ik, k -> PersistentHashSet.EMPTY.asTransient()).conj(row);
-            }
-            PersistentHashMap.TransientHashMap ret = PersistentHashMap.EMPTY.asTransient();
-            for (Map.Entry<Object, PersistentHashSet.TransientHashSet> e : groups.entrySet()) {
-                ret = ret.assoc(e.getKey(), e.getValue().persistent());
-            }
-            return ret.persistent();
-        }));
-        ns.intern("join", Fn.of23("join",
-                (xrel, yrel) -> joinImpl(xrel, yrel, null),
-                (xrel, yrel, km) -> joinImpl(xrel, yrel, km)));
+        ns.intern("union", new StdFnV(0, "union"));
+        ns.intern("intersection", new StdFnV(1, "intersection"));
+        ns.intern("difference", new StdFnV(2, "difference"));
+        ns.intern("select", new StdFn2(4, "select"));
+        ns.intern("subset?", new StdFn2(5, "subset?"));
+        ns.intern("superset?", new StdFn2(6, "superset?"));
+        ns.intern("map-invert", new StdFn1(11, "map-invert"));
+        ns.intern("rename-keys", new StdFn2(7, "rename-keys"));
+        ns.intern("project", new StdFn2(8, "project"));
+        ns.intern("rename", new StdFn2(9, "rename"));
+        ns.intern("index", new StdFn2(10, "index"));
+        ns.intern("join", new StdFn23(29, 6, "join"));
 
         LOADED.add("clojure.set");
     }
@@ -450,58 +394,16 @@ public final class StdLib {
         if (LOADED.contains("clojure.walk")) return;
         Namespace ns = Namespace.findOrCreate("clojure.walk");
 
-        Fn walk = Fn.of3("walk", (inner, outer, form) -> walkImpl((Fn) inner, (Fn) outer, form));
-        ns.intern("walk", walk);
-        ns.intern("postwalk", Fn.of2("postwalk", (f, form) -> postwalkImpl((Fn) f, form)));
-        ns.intern("prewalk", Fn.of2("prewalk", (f, form) -> prewalkImpl((Fn) f, form)));
-        ns.intern("keywordize-keys", Fn.of1("keywordize-keys", m -> postwalkImpl(Fn.of1("kw-keys", x -> {
-            if (x instanceof IPersistentMap pm) {
-                PersistentHashMap.TransientHashMap t = PersistentHashMap.EMPTY.asTransient();
-                for (ISeq s = pm.seq(); s != null; s = s.next()) {
-                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                    Object k = e.getKey() instanceof String str ? Keyword.intern(str) : e.getKey();
-                    t = t.assoc(k, e.getValue());
-                }
-                return t.persistent();
-            }
-            return x;
-        }), m)));
-        ns.intern("stringify-keys", Fn.of1("stringify-keys", m -> postwalkImpl(Fn.of1("str-keys", x -> {
-            if (x instanceof IPersistentMap pm) {
-                PersistentHashMap.TransientHashMap t = PersistentHashMap.EMPTY.asTransient();
-                for (ISeq s = pm.seq(); s != null; s = s.next()) {
-                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
-                    Object k = e.getKey() instanceof Keyword kw ? kw.getName() : e.getKey();
-                    t = t.assoc(k, e.getValue());
-                }
-                return t.persistent();
-            }
-            return x;
-        }), m)));
-        ns.intern("postwalk-demo", Fn.of1("postwalk-demo", form -> postwalkImpl(Fn.of1("postwalk-demo-fn", x -> {
-            System.out.println("Walked: " + RT.printString(x));
-            return x;
-        }), form)));
-        ns.intern("prewalk-demo", Fn.of1("prewalk-demo", form -> prewalkImpl(Fn.of1("prewalk-demo-fn", x -> {
-            System.out.println("Walked: " + RT.printString(x));
-            return x;
-        }), form)));
-        Object notFound = new Object();
-        ns.intern("postwalk-replace", Fn.of2("postwalk-replace", (smap, form) ->
-                postwalkImpl(Fn.of1("postwalk-replace-fn", x -> {
-                    Object v = RT.get(smap, x, notFound);
-                    return v == notFound ? x : v;
-                }), form)));
-        ns.intern("prewalk-replace", Fn.of2("prewalk-replace", (smap, form) ->
-                prewalkImpl(Fn.of1("prewalk-replace-fn", x -> {
-                    Object v = RT.get(smap, x, notFound);
-                    return v == notFound ? x : v;
-                }), form)));
-        ns.intern("macroexpand-all", Fn.of1("macroexpand-all", form -> {
-            Var mx = RT.CLOJURE_NS.findInternedVar(Symbol.intern("macroexpand"));
-            Fn mxFn = mx != null ? (Fn) mx.deref() : null;
-            return prewalkImpl(Fn.of1("mx-all", x -> x instanceof ISeq && mxFn != null ? mxFn.invoke(x) : x), form);
-        }));
+        ns.intern("walk", new StdFn3(2, "walk"));
+        ns.intern("postwalk", new StdFn2(11, "postwalk"));
+        ns.intern("prewalk", new StdFn2(12, "prewalk"));
+        ns.intern("keywordize-keys", new StdFn1(12, "keywordize-keys"));
+        ns.intern("stringify-keys", new StdFn1(14, "stringify-keys"));
+        ns.intern("postwalk-demo", new StdFn1(16, "postwalk-demo"));
+        ns.intern("prewalk-demo", new StdFn1(18, "prewalk-demo"));
+        ns.intern("postwalk-replace", new StdFn2(13, "postwalk-replace"));
+        ns.intern("prewalk-replace", new StdFn2(14, "prewalk-replace"));
+        ns.intern("macroexpand-all", new StdFn1(20, "macroexpand-all"));
 
         LOADED.add("clojure.walk");
     }
@@ -545,12 +447,12 @@ public final class StdLib {
     }
 
     private static Object postwalkImpl(Fn f, Object form) {
-        return walkImpl(Fn.of1("postwalk-inner", x -> postwalkImpl(f, x)), f, form);
+        return walkImpl(new WalkInnerFn(true, f), f, form);
     }
 
     private static Object prewalkImpl(Fn f, Object form) {
         Object res = f.invoke(form);
-        return walkImpl(Fn.of1("prewalk-inner", x -> prewalkImpl(f, x)), Fn.of1("id", x -> x), res);
+        return walkImpl(new WalkInnerFn(false, f), IDENTITY_FN, res);
     }
 
     private static synchronized void initEdn() {
@@ -567,53 +469,23 @@ public final class StdLib {
                 return Reader.readEdnFromStream(opts instanceof Map<?, ?> m ? m : null, (java.io.Reader) stream);
             }
         });
-        ns.intern("read-string", Fn.of12("read-string",
-                s -> Reader.readEdnString(null, (String) s),
-                (opts, s) -> Reader.readEdnString(opts instanceof Map<?, ?> m ? m : null, (String) s)));
+        ns.intern("read-string", new StdFn12(55, 23, "read-string"));
         LOADED.add("clojure.edn");
     }
+
+    private static volatile Namespace javaIoNs;
 
     private static synchronized void initJavaIo() {
         if (LOADED.contains("clojure.java.io")) return;
         Namespace ns = Namespace.findOrCreate("clojure.java.io");
+        javaIoNs = ns;
         LOADED.add("clojure.java.io");
-        ns.intern("__as-file-default", Fn.of1("__as-file-default", StdLib::asFileImpl));
-        ns.intern("__as-url-default", Fn.of1("__as-url-default", StdLib::asUrlImpl));
-        ns.intern("__open-input-stream", Fn.of2("__open-input-stream", (x, opts) -> {
-            try {
-                return openInputStream(x);
-            } catch (IOException e) {
-                throw RT.sneakyThrow(e);
-            }
-        }));
-        ns.intern("__open-output-stream", Fn.of2("__open-output-stream", (x, opts) -> {
-            try {
-                boolean append = opts instanceof Map<?, ?> m && RT.truthy(m.get(Keyword.intern("append")));
-                return openOutputStream(x, append);
-            } catch (IOException e) {
-                throw RT.sneakyThrow(e);
-            }
-        }));
-        ns.intern("__open-reader", Fn.of2("__open-reader", (x, opts) -> {
-            try {
-                if (x instanceof java.io.Reader r) return r instanceof BufferedReader ? r : new BufferedReader(r);
-                java.nio.charset.Charset cs = charsetFromOpts(opts);
-                InputStream is = (InputStream) ns.findInternedVar(Symbol.intern("make-input-stream")).invoke(x, opts);
-                return new BufferedReader(new InputStreamReader(is, cs));
-            } catch (Exception e) {
-                throw RT.sneakyThrow(e);
-            }
-        }));
-        ns.intern("__open-writer", Fn.of2("__open-writer", (x, opts) -> {
-            try {
-                if (x instanceof Writer w) return w instanceof BufferedWriter ? w : new BufferedWriter(w);
-                java.nio.charset.Charset cs = charsetFromOpts(opts);
-                OutputStream os = (OutputStream) ns.findInternedVar(Symbol.intern("make-output-stream")).invoke(x, opts);
-                return new BufferedWriter(new OutputStreamWriter(os, cs));
-            } catch (Exception e) {
-                throw RT.sneakyThrow(e);
-            }
-        }));
+        ns.intern("__as-file-default", new StdFn1(22, "__as-file-default"));
+        ns.intern("__as-url-default", new StdFn1(23, "__as-url-default"));
+        ns.intern("__open-input-stream", new StdFn2(15, "__open-input-stream"));
+        ns.intern("__open-output-stream", new StdFn2(16, "__open-output-stream"));
+        ns.intern("__open-reader", new StdFn2(17, "__open-reader"));
+        ns.intern("__open-writer", new StdFn2(18, "__open-writer"));
         Var.pushThreadBindings(Map.of(RT.CURRENT_NS, ns));
         try {
             Compiler.load("""
@@ -667,139 +539,12 @@ public final class StdLib {
         } finally {
             Var.popThreadBindings();
         }
-        ns.intern("as-relative-path", Fn.of1("as-relative-path", x -> {
-            File f = (File) ns.findInternedVar(Symbol.intern("as-file")).invoke(x);
-            if (f == null) throw new IllegalArgumentException("Cannot coerce to File: null");
-            if (f.isAbsolute()) throw new IllegalArgumentException(f + " is not a relative path");
-            return f.getPath();
-        }));
-        ns.intern("resource", Fn.of12("resource",
-                n -> RT.baseLoader().getResource(n.toString()),
-                (n, loader) -> ((ClassLoader) loader).getResource(n.toString())));
-        ns.intern("file", Fn.ofVarargs("file", args -> {
-            Var asFileVar = ns.findInternedVar(Symbol.intern("as-file"));
-            if (args.length == 1) return asFileVar.invoke(args[0]);
-            File f = (File) asFileVar.invoke(args[0]);
-            for (int i = 1; i < args.length; i++) f = new File(f, args[i].toString());
-            return f;
-        }));
-        ns.intern("make-parents", Fn.ofVarargs("make-parents", args -> {
-            Var asFileVar = ns.findInternedVar(Symbol.intern("as-file"));
-            File f = (File) asFileVar.invoke(args[0]);
-            for (int i = 1; i < args.length; i++) f = new File(f, args[i].toString());
-            File parent = f != null ? f.getParentFile() : null;
-            return parent != null ? parent.mkdirs() : Boolean.FALSE;
-        }));
-        ns.intern("copy", Fn.ofVarargs("copy", args -> {
-            try {
-                Object in = args[0];
-                Object out = args[1];
-                int bufSize = 8192;
-                if (in instanceof InputStream is) {
-                    if (out instanceof OutputStream os) {
-                        is.transferTo(os);
-                    } else if (out instanceof File || out instanceof Path || out instanceof String || out instanceof URI || out instanceof URL) {
-                        try (OutputStream os = openOutputStream(out, false)) { is.transferTo(os); }
-                    } else if (out instanceof Writer w) {
-                        new InputStreamReader(is, StandardCharsets.UTF_8).transferTo(w);
-                        w.flush();
-                    }
-                    return null;
-                }
-                if (in instanceof java.io.Reader r) {
-                    if (out instanceof Writer w) {
-                        r.transferTo(w);
-                        w.flush();
-                    } else if (out instanceof OutputStream os) {
-                        Writer w = new OutputStreamWriter(os, StandardCharsets.UTF_8);
-                        r.transferTo(w);
-                        w.flush();
-                    } else {
-                        try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
-                            r.transferTo(w);
-                        }
-                    }
-                    return null;
-                }
-                if (in instanceof byte[] bytes) {
-                    if (out instanceof OutputStream os) {
-                        os.write(bytes);
-                    } else if (out instanceof Writer w) {
-                        w.write(new String(bytes, StandardCharsets.UTF_8));
-                        w.flush();
-                    } else {
-                        try (OutputStream os = openOutputStream(out, false)) { os.write(bytes); }
-                    }
-                    return null;
-                }
-                if (in instanceof File f) {
-                    if (out instanceof OutputStream os) {
-                        Files.copy(f.toPath(), os);
-                    } else if (out instanceof File of) {
-                        Files.copy(f.toPath(), of.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    } else if (out instanceof Writer w) {
-                        try (java.io.Reader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) { r.transferTo(w); w.flush(); }
-                    } else {
-                        try (OutputStream os = openOutputStream(out, false)) { Files.copy(f.toPath(), os); }
-                    }
-                    return null;
-                }
-                if (in instanceof char[] chars) {
-                    if (out instanceof Writer w) {
-                        w.write(chars);
-                        w.flush();
-                    } else if (out instanceof OutputStream os) {
-                        os.write(new String(chars).getBytes(StandardCharsets.UTF_8));
-                    } else {
-                        try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
-                            w.write(chars);
-                        }
-                    }
-                    return null;
-                }
-                if (in instanceof CharSequence cs) {
-                    if (out instanceof Writer w) {
-                        w.write(cs.toString());
-                        w.flush();
-                    } else if (out instanceof OutputStream os) {
-                        os.write(cs.toString().getBytes(StandardCharsets.UTF_8));
-                    } else {
-                        try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
-                            w.write(cs.toString());
-                        }
-                    }
-                    return null;
-                }
-                Var mis = ns.findInternedVar(Symbol.intern("make-input-stream"));
-                Var mos = ns.findInternedVar(Symbol.intern("make-output-stream"));
-                try (InputStream is = (InputStream) mis.invoke(in, null);
-                     OutputStream os = (OutputStream) mos.invoke(out, null)) {
-                    byte[] buf = new byte[bufSize];
-                    int n;
-                    while ((n = is.read(buf)) >= 0) os.write(buf, 0, n);
-                }
-                return null;
-            } catch (IOException e) {
-                throw RT.sneakyThrow(e);
-            }
-        }));
-        ns.intern("delete-file", Fn.of12("delete-file",
-                f -> {
-                    File file = asFileImpl(f);
-                    if (file != null && !file.delete()) {
-                        throw RT.sneakyThrow(new IOException("Couldn't delete " + file));
-                    }
-                    return Boolean.TRUE;
-                },
-                (f, silently) -> {
-                    File file = asFileImpl(f);
-                    if (file == null) return RT.truthy(silently) ? silently : Boolean.FALSE;
-                    if (!file.delete()) {
-                        if (RT.truthy(silently)) return silently;
-                        throw RT.sneakyThrow(new IOException("Couldn't delete " + file));
-                    }
-                    return Boolean.TRUE;
-                }));
+        ns.intern("as-relative-path", new StdFn1(24, "as-relative-path"));
+        ns.intern("resource", new StdFn12(56, 24, "resource"));
+        ns.intern("file", new StdFnV(3, "file"));
+        ns.intern("make-parents", new StdFnV(4, "make-parents"));
+        ns.intern("copy", new StdFnV(5, "copy"));
+        ns.intern("delete-file", new StdFn12(57, 25, "delete-file"));
     }
 
     private static java.nio.charset.Charset charsetFromOpts(Object opts) {
@@ -890,272 +635,63 @@ public final class StdLib {
         throw new IllegalArgumentException("Cannot open <" + x + "> as an OutputStream.");
     }
 
+    private static volatile Namespace testNs;
+
+    private static PrintWriter testOutWriter() {
+        Object w = testOutVar.deref();
+        if (w instanceof PrintWriter pw) return pw;
+        if (w instanceof Writer wr) return new PrintWriter(wr, true);
+        return outWriter();
+    }
+
     private static synchronized void initTest() {
         if (LOADED.contains("clojure.test")) return;
         Namespace ns = Namespace.findOrCreate("clojure.test");
-        Var counters = ns.intern(Symbol.intern("*report-counters*")).bindRoot(new Atom(PersistentHashMap.EMPTY)).setDynamic();
-        Var testingVars = ns.intern(Symbol.intern("*testing-vars*")).bindRoot(PersistentList.EMPTY).setDynamic();
-        Var testingContexts = ns.intern(Symbol.intern("*testing-contexts*")).bindRoot(PersistentList.EMPTY).setDynamic();
-        Var loadTests = ns.intern(Symbol.intern("*load-tests*")).bindRoot(Boolean.TRUE).setDynamic();
-        Var stackTraceDepth = ns.intern(Symbol.intern("*stack-trace-depth*")).bindRoot(null).setDynamic();
-        Var testOutVar = ns.intern(Symbol.intern("*test-out*")).bindRoot(RT.OUT.deref()).setDynamic();
+        testNs = ns;
+        testCountersVar = ns.intern(Symbol.intern("*report-counters*")).bindRoot(new Atom(PersistentHashMap.EMPTY)).setDynamic();
+        testVarsVar = ns.intern(Symbol.intern("*testing-vars*")).bindRoot(PersistentList.EMPTY).setDynamic();
+        testContextsVar = ns.intern(Symbol.intern("*testing-contexts*")).bindRoot(PersistentList.EMPTY).setDynamic();
+        ns.intern(Symbol.intern("*load-tests*")).bindRoot(Boolean.TRUE).setDynamic();
+        ns.intern(Symbol.intern("*stack-trace-depth*")).bindRoot(null).setDynamic();
+        testOutVar = ns.intern(Symbol.intern("*test-out*")).bindRoot(RT.OUT.deref()).setDynamic();
 
-        Keyword kTest = Keyword.intern("test");
-        Keyword kPass = Keyword.intern("pass");
-        Keyword kFail = Keyword.intern("fail");
-        Keyword kError = Keyword.intern("error");
-        Keyword kType = Keyword.intern("type");
-        Keyword kOnce = Keyword.intern("once");
-        Keyword kEach = Keyword.intern("each");
-        Keyword kOnceFixtures = Keyword.intern("clojure.test", "once-fixtures");
-        Keyword kEachFixtures = Keyword.intern("clojure.test", "each-fixtures");
-        Keyword kBeginTestNs = Keyword.intern("begin-test-ns");
-        Keyword kEndTestNs = Keyword.intern("end-test-ns");
-        Keyword kBeginTestVar = Keyword.intern("begin-test-var");
-        Keyword kEndTestVar = Keyword.intern("end-test-var");
-        Keyword kSummary = Keyword.intern("summary");
+        ns.intern("inc-report-counter", new StdFn1(25, "inc-report-counter"));
+        ns.intern("testing-vars-str", new StdFn1(26, "testing-vars-str"));
+        ns.intern("testing-contexts-str", new StdFn0(0, "testing-contexts-str"));
+        ns.intern("file-position", new StdFn1(27, "file-position"));
+        ns.intern("function?", new StdFn1(28, "function?"));
+        ns.intern("successful?", new StdFn1(29, "successful?"));
+        ns.internMacro("with-test-out", new StdFnV(6, "with-test-out"));
 
-        ns.intern("inc-report-counter", Fn.of1("inc-report-counter", name -> {
-            Object aObj = counters.deref();
-            if (aObj instanceof Atom a) {
-                a.swap(Fn.of1("inc-c", m -> {
-                    IPersistentMap pm = (IPersistentMap) m;
-                    long cur = Numbers.toLong(pm.valAt(name, 0L));
-                    return pm.assoc(name, cur + 1L);
-                }));
-            }
-            return null;
-        }));
+        MultiFn reportMulti = new MultiFn("report", new StdFn1(30, "report-dispatch"), Keyword.intern("default"));
+        Fn noopReport = new StdFn1(31, "report-noop");
+        reportMulti.addMethod(Keyword.intern("default"), noopReport);
+        reportMulti.addMethod(K_BEGIN_TEST_NS, new StdFn1(32, "report-begin-test-ns"));
+        reportMulti.addMethod(K_END_TEST_NS, noopReport);
+        reportMulti.addMethod(K_BEGIN_TEST_VAR, noopReport);
+        reportMulti.addMethod(K_END_TEST_VAR, noopReport);
+        reportMulti.addMethod(K_SUMMARY, new StdFn1(33, "report-summary"));
+        reportMulti.addMethod(K_PASS, new StdFn1(34, "report-pass"));
+        reportMulti.addMethod(K_FAIL, new StdFn1(35, "report-fail"));
+        reportMulti.addMethod(K_ERROR, new StdFn1(36, "report-error"));
+        testReportVar = ns.intern("report", reportMulti).setDynamic();
 
-        ns.intern("testing-vars-str", Fn.of1("testing-vars-str", m -> {
-            StringBuilder sb = new StringBuilder();
-            for (ISeq s = RT.seq(testingVars.deref()); s != null; s = s.next()) {
-                if (!sb.isEmpty()) sb.append(' ');
-                Object v = s.first();
-                sb.append(v instanceof Var vr ? vr.sym.name : String.valueOf(v));
-            }
-            return sb.toString();
-        }));
+        ns.intern("do-report", new StdFn1(37, "do-report"));
+        ns.internMacro("deftest", new StdFnV(7, "deftest"));
+        ns.internMacro("deftest-", new StdFnV(8, "deftest-"));
+        ns.internMacro("set-test", new StdFnV(9, "set-test"));
+        ns.internMacro("with-test", new StdFnV(10, "with-test"));
+        ns.internMacro("testing", new StdFnV(11, "testing"));
 
-        ns.intern("testing-contexts-str", Fn.of0("testing-contexts-str", () -> {
-            List<String> parts = new ArrayList<>();
-            for (ISeq s = RT.seq(testingContexts.deref()); s != null; s = s.next()) {
-                parts.add(String.valueOf(s.first()));
-            }
-            Collections.reverse(parts);
-            return String.join(" ", parts);
-        }));
+        composeFixturesFn = new StdFn2(19, "compose-fixtures");
+        ns.intern("compose-fixtures", composeFixturesFn);
 
-        ns.intern("file-position", Fn.of1("file-position", nObj -> {
-            int n = toInt(nObj);
-            StackTraceElement[] st = new Throwable().getStackTrace();
-            if (n >= 0 && n < st.length) {
-                StackTraceElement ste = st[n];
-                return PersistentVector.createOwning(ste.getFileName(), (long) ste.getLineNumber());
-            }
-            return PersistentVector.createOwning(null, -1L);
-        }));
+        joinFixturesFn = new StdFn1(38, "join-fixtures");
+        ns.intern("join-fixtures", joinFixturesFn);
 
-        ns.intern("function?", Fn.of1("function?", x -> x instanceof Fn));
-
-        ns.intern("successful?", Fn.of1("successful?", summary -> {
-            if (!(summary instanceof Map<?, ?> m)) return Boolean.FALSE;
-            long fails = Numbers.toLong(RT.get(summary, kFail, 0L));
-            long errs = Numbers.toLong(RT.get(summary, kError, 0L));
-            return fails == 0L && errs == 0L;
-        }));
-
-        ns.internMacro("with-test-out", Fn.ofVarargs("with-test-out", body -> {
-            List<Object> form = new ArrayList<>();
-            form.add(Symbol.intern("clojure.core", "binding"));
-            form.add(PersistentVector.createOwning(
-                    Symbol.intern("clojure.core", "*out*"),
-                    Symbol.intern("clojure.test", "*test-out*")));
-            for (Object b : body) form.add(b);
-            return PersistentList.create(form);
-        }));
-
-        java.util.function.Supplier<PrintWriter> testOutWriter = () -> {
-            Object w = testOutVar.deref();
-            if (w instanceof PrintWriter pw) return pw;
-            if (w instanceof Writer wr) return new PrintWriter(wr, true);
-            return outWriter();
-        };
-
-        MultiFn reportMulti = new MultiFn("report", Fn.of1("report-dispatch", m -> RT.get(m, kType)), Keyword.intern("default"));
-        reportMulti.addMethod(Keyword.intern("default"), Fn.of1("report-default", m -> null));
-        reportMulti.addMethod(kBeginTestNs, Fn.of1("report-begin-test-ns", m -> {
-            PrintWriter pw = testOutWriter.get();
-            Object tns = RT.get(m, Keyword.intern("ns"));
-            pw.println("\nTesting " + (tns instanceof Namespace tn ? tn.name : tns));
-            pw.flush();
-            return null;
-        }));
-        reportMulti.addMethod(kEndTestNs, Fn.of1("report-end-test-ns", m -> null));
-        reportMulti.addMethod(kBeginTestVar, Fn.of1("report-begin-test-var", m -> null));
-        reportMulti.addMethod(kEndTestVar, Fn.of1("report-end-test-var", m -> null));
-        reportMulti.addMethod(kSummary, Fn.of1("report-summary", m -> {
-            PrintWriter pw = testOutWriter.get();
-            long totalTest = Numbers.toLong(RT.get(m, kTest, 0L));
-            long totalPass = Numbers.toLong(RT.get(m, kPass, 0L));
-            long totalFail = Numbers.toLong(RT.get(m, kFail, 0L));
-            long totalErr = Numbers.toLong(RT.get(m, kError, 0L));
-            pw.println("Ran " + totalTest + " tests containing " + (totalPass + totalFail + totalErr) + " assertions.");
-            pw.println(totalFail + " failures, " + totalErr + " errors.");
-            pw.flush();
-            return null;
-        }));
-        reportMulti.addMethod(kPass, Fn.of1("report-pass", m -> {
-            ((Fn) ns.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(kPass);
-            return null;
-        }));
-        reportMulti.addMethod(kFail, Fn.of1("report-fail", m -> {
-            ((Fn) ns.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(kFail);
-            String ctx = String.valueOf(((Fn) ns.findInternedVar(Symbol.intern("testing-contexts-str")).deref()).invoke());
-            String vars = String.valueOf(((Fn) ns.findInternedVar(Symbol.intern("testing-vars-str")).deref()).invoke(m));
-            PrintWriter pw = testOutWriter.get();
-            pw.println("FAIL in (" + vars + ")" + (ctx.isEmpty() ? "" : " " + ctx)
-                    + ": " + RT.get(m, Keyword.intern("message"), "")
-                    + " expected: " + RT.printString(RT.get(m, Keyword.intern("expected")))
-                    + " actual: " + RT.printString(RT.get(m, Keyword.intern("actual"))));
-            pw.flush();
-            return null;
-        }));
-        reportMulti.addMethod(kError, Fn.of1("report-error", m -> {
-            ((Fn) ns.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(kError);
-            String ctx = String.valueOf(((Fn) ns.findInternedVar(Symbol.intern("testing-contexts-str")).deref()).invoke());
-            String vars = String.valueOf(((Fn) ns.findInternedVar(Symbol.intern("testing-vars-str")).deref()).invoke(m));
-            PrintWriter pw = testOutWriter.get();
-            pw.println("ERROR in (" + vars + ")" + (ctx.isEmpty() ? "" : " " + ctx)
-                    + ": " + RT.get(m, Keyword.intern("message"), "")
-                    + " expected: " + RT.printString(RT.get(m, Keyword.intern("expected")))
-                    + " actual: " + RT.printString(RT.get(m, Keyword.intern("actual"))));
-            pw.flush();
-            return null;
-        }));
-        Var reportVar = ns.intern("report", reportMulti).setDynamic();
-
-        ns.intern("do-report", Fn.of1("do-report", m -> ((Fn) reportVar.deref()).invoke(m)));
-
-        ns.internMacro("deftest", Fn.ofVarargs("deftest", args -> {
-            Symbol name = (Symbol) args[0];
-            PersistentHashMap baseMeta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
-            Symbol named = name.withMeta(baseMeta.assoc(kTest, Boolean.TRUE));
-            List<Object> body = new ArrayList<>();
-            body.add(Symbol.intern("do"));
-            for (int i = 1; i < args.length; i++) body.add(args[i]);
-            return PersistentList.createFromArray(
-                    Symbol.intern("defn"), named, PersistentVector.EMPTY, PersistentList.create(body));
-        }));
-
-        ns.internMacro("deftest-", Fn.ofVarargs("deftest-", args -> {
-            Symbol name = (Symbol) args[0];
-            PersistentHashMap baseMeta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
-            Symbol named = name.withMeta(baseMeta.assoc(kTest, Boolean.TRUE).assoc(Keyword.intern("private"), Boolean.TRUE));
-            List<Object> body = new ArrayList<>();
-            body.add(Symbol.intern("do"));
-            for (int i = 1; i < args.length; i++) body.add(args[i]);
-            return PersistentList.createFromArray(
-                    Symbol.intern("defn"), named, PersistentVector.EMPTY, PersistentList.create(body));
-        }));
-
-        ns.internMacro("set-test", Fn.ofVarargs("set-test", args -> {
-            Symbol name = (Symbol) args[0];
-            List<Object> body = new ArrayList<>();
-            body.add(Symbol.intern("fn"));
-            body.add(PersistentVector.EMPTY);
-            for (int i = 1; i < args.length; i++) body.add(args[i]);
-            return PersistentList.createFromArray(
-                    Symbol.intern("clojure.core", "alter-meta!"),
-                    PersistentList.createFromArray(Symbol.intern("var"), name),
-                    Symbol.intern("clojure.core", "assoc"),
-                    kTest,
-                    PersistentList.create(body));
-        }));
-
-        ns.internMacro("with-test", Fn.ofVarargs("with-test", args -> {
-            Object defForm = args[0];
-            Object defName = RT.second(defForm);
-            List<Object> setTestArgs = new ArrayList<>();
-            setTestArgs.add(Symbol.intern("clojure.test", "set-test"));
-            setTestArgs.add(defName);
-            for (int i = 1; i < args.length; i++) setTestArgs.add(args[i]);
-            return PersistentList.createFromArray(
-                    Symbol.intern("do"),
-                    defForm,
-                    PersistentList.create(setTestArgs));
-        }));
-
-        ns.internMacro("testing", Fn.ofVarargs("testing", args -> {
-            Object desc = args[0];
-            List<Object> body = new ArrayList<>();
-            body.add(Symbol.intern("clojure.core", "binding"));
-            body.add(PersistentVector.createOwning(
-                    Symbol.intern("clojure.test", "*testing-contexts*"),
-                    PersistentList.createFromArray(
-                            Symbol.intern("clojure.core", "conj"),
-                            Symbol.intern("clojure.test", "*testing-contexts*"),
-                            desc)));
-            for (int i = 1; i < args.length; i++) body.add(args[i]);
-            return PersistentList.create(body);
-        }));
-
-        Fn composeFixtures = Fn.of2("compose-fixtures", (f1, f2) ->
-                Fn.of1("composed-fixture", g -> ((Fn) f1).invoke(Fn.of0("inner-fixture", () -> ((Fn) f2).invoke(g)))));
-        ns.intern("compose-fixtures", composeFixtures);
-
-        Fn joinFixtures = Fn.of1("join-fixtures", fixtures -> {
-            Fn combined = Fn.of1("default-fixture", f -> ((Fn) f).invoke());
-            List<Fn> list = new ArrayList<>();
-            for (ISeq s = RT.seq(fixtures); s != null; s = s.next()) {
-                list.add((Fn) s.first());
-            }
-            for (int i = list.size() - 1; i >= 0; i--) {
-                combined = (Fn) composeFixtures.invoke(list.get(i), combined);
-            }
-            return combined;
-        });
-        ns.intern("join-fixtures", joinFixtures);
-
-        ns.intern("use-fixtures", Fn.ofVarargs("use-fixtures", args -> {
-            Object fixtureType = args[0];
-            List<Object> fns = new ArrayList<>();
-            for (int i = 1; i < args.length; i++) fns.add(args[i]);
-            Keyword metaKey;
-            if (kOnce.equals(fixtureType)) metaKey = kOnceFixtures;
-            else if (kEach.equals(fixtureType)) metaKey = kEachFixtures;
-            else throw new IllegalArgumentException("use-fixtures expects :once or :each, got: " + fixtureType);
-            Namespace cur = RT.currentNS();
-            PersistentHashMap curMeta = cur.meta() != null ? cur.meta() : PersistentHashMap.EMPTY;
-            cur.resetMeta(curMeta.assoc(metaKey, PersistentVector.create(fns)));
-            return null;
-        }));
-
-        ns.intern("stacktrace-file-and-line", Fn.of1("stacktrace-file-and-line", stObj -> {
-            StackTraceElement[] st = (stObj instanceof StackTraceElement[] arr) ? arr : new StackTraceElement[0];
-            if (st.length > 0 && st[0] != null) {
-                StackTraceElement s = st[0];
-                return PersistentHashMap.create(
-                        Keyword.intern("file"), s.getFileName(),
-                        Keyword.intern("line"), (long) s.getLineNumber());
-            }
-            return PersistentHashMap.create(
-                    Keyword.intern("file"), null,
-                    Keyword.intern("line"), null);
-        }));
-
-        ns.intern("file-and-line", Fn.of2("file-and-line", (exObj, depthObj) -> {
-            Throwable t = (Throwable) exObj;
-            int depth = toInt(depthObj);
-            StackTraceElement[] st = t.getStackTrace();
-            if (depth >= 0 && depth < st.length) {
-                StackTraceElement s = st[depth];
-                return PersistentHashMap.create(
-                        Keyword.intern("file"), s.getFileName(),
-                        Keyword.intern("line"), (long) s.getLineNumber());
-            }
-            return PersistentHashMap.create(Keyword.intern("file"), null, Keyword.intern("line"), null);
-        }));
+        ns.intern("use-fixtures", new StdFnV(12, "use-fixtures"));
+        ns.intern("stacktrace-file-and-line", new StdFn1(39, "stacktrace-file-and-line"));
+        ns.intern("file-and-line", new StdFn2(20, "file-and-line"));
 
         LOADED.add("clojure.test");
         Var.pushThreadBindings(Map.of(RT.CURRENT_NS, ns));
@@ -1262,215 +798,25 @@ public final class StdLib {
             Var.popThreadBindings();
         }
 
-        ns.internMacro("are", Fn.ofVarargs("are", args -> {
-            if (args.length < 2 || !(args[0] instanceof PersistentVector argv)) {
-                throw new IllegalArgumentException("are requires a parameter vector and template expression");
-            }
-            Object expr = args[1];
-            int arity = argv.count();
-            if (arity == 0) {
-                return args.length == 2
-                        ? PersistentList.createFromArray(Symbol.intern("clojure.test", "is"), expr)
-                        : Boolean.TRUE;
-            }
-            if (((args.length - 2) % arity) != 0) {
-                throw new IllegalArgumentException("The number of args doesn't match are's argv.");
-            }
-            List<Object> body = new ArrayList<>();
-            body.add(Symbol.intern("do"));
-            for (int i = 2; i < args.length; i += arity) {
-                Map<Symbol, Object> subs = new HashMap<>();
-                for (int j = 0; j < arity; j++) {
-                    subs.put(((Symbol) argv.nth(j)).withMeta(null), args[i + j]);
-                }
-                body.add(PersistentList.createFromArray(
-                        Symbol.intern("clojure.test", "is"),
-                        substituteAreTemplate(expr, subs)));
-            }
-            return PersistentList.create(body);
-        }));
+        ns.internMacro("are", new StdFnV(13, "are"));
 
-        Fn testVarFn = Fn.of1("test-var", vObj -> {
-            Var v = (Var) vObj;
-            Object tMeta = v.meta().valAt(kTest);
-            if (!RT.truthy(tMeta)) return null;
-            ((Fn) ns.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(kTest);
-            Var.pushThreadBindings(Map.of(testingVars, RT.conj(testingVars.deref(), v)));
-            try {
-                ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                        kType, kBeginTestVar, Keyword.intern("var"), v));
-                try {
-                    if (tMeta instanceof Fn tf) tf.invoke();
-                    else v.invoke();
-                } catch (Throwable t) {
-                    ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                            kType, kError,
-                            Keyword.intern("message"), "Uncaught exception, not in assertion.",
-                            Keyword.intern("expected"), null,
-                            Keyword.intern("actual"), t));
-                } finally {
-                    ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                            kType, kEndTestVar, Keyword.intern("var"), v));
-                }
-            } finally {
-                Var.popThreadBindings();
-            }
-            return null;
-        });
+        testVarFn = new StdFn1(41, "test-var");
         ns.intern("test-var", testVarFn);
 
-        Fn testVarsFn = Fn.of1("test-vars", varsObj -> {
-            Map<Namespace, List<Var>> byNs = new LinkedHashMap<>();
-            for (ISeq s = RT.seq(varsObj); s != null; s = s.next()) {
-                if (s.first() instanceof Var v) {
-                    byNs.computeIfAbsent(v.ns, k -> new ArrayList<>()).add(v);
-                }
-            }
-            for (Map.Entry<Namespace, List<Var>> entry : byNs.entrySet()) {
-                Namespace targetNs = entry.getKey();
-                PersistentHashMap nsMeta = targetNs.meta();
-                Fn onceFixture = (Fn) joinFixtures.invoke(nsMeta != null ? nsMeta.valAt(kOnceFixtures) : null);
-                Fn eachFixture = (Fn) joinFixtures.invoke(nsMeta != null ? nsMeta.valAt(kEachFixtures) : null);
-                onceFixture.invoke(Fn.of0("run-ns-vars", () -> {
-                    for (Var v : entry.getValue()) {
-                        if (RT.truthy(v.meta().valAt(kTest))) {
-                            eachFixture.invoke(Fn.of0("run-one-var", () -> testVarFn.invoke(v)));
-                        }
-                    }
-                    return null;
-                }));
-            }
-            return null;
-        });
+        testVarsFn = new StdFn1(42, "test-vars");
         ns.intern("test-vars", testVarsFn);
 
-        Fn testAllVarsFn = Fn.of1("test-all-vars", nsObj -> {
-            Namespace targetNs = nsObj instanceof Namespace n ? n : Namespace.find((Symbol) nsObj);
-            if (targetNs == null) return null;
-            List<Var> vars = new ArrayList<>();
-            for (Map.Entry<Symbol, Object> e : targetNs.getMappings().entrySet()) {
-                if (e.getValue() instanceof Var v && v.ns == targetNs && RT.truthy(v.meta().valAt(kTest))) {
-                    vars.add(v);
-                }
-            }
-            return testVarsFn.invoke(PersistentList.create(vars));
-        });
+        testAllVarsFn = new StdFn1(43, "test-all-vars");
         ns.intern("test-all-vars", testAllVarsFn);
 
-        Fn testNsFn = Fn.of1("test-ns", nsObj -> {
-            Namespace targetNs = nsObj instanceof Namespace n ? n : Namespace.find((Symbol) nsObj);
-            if (targetNs == null) throw new IllegalArgumentException("No namespace: " + nsObj);
-            Atom report = new Atom(PersistentHashMap.create(
-                    kTest, 0L, kPass, 0L, kFail, 0L, kError, 0L));
-            Var.pushThreadBindings(Map.of(counters, report));
-            try {
-                ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                        kType, kBeginTestNs, Keyword.intern("ns"), targetNs));
-                Var hook = targetNs.findInternedVar(Symbol.intern("test-ns-hook"));
-                if (hook != null && hook.isBound() && hook.deref() instanceof Fn hookFn) {
-                    hookFn.invoke();
-                } else {
-                    testAllVarsFn.invoke(targetNs);
-                }
-                ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                        kType, kEndTestNs, Keyword.intern("ns"), targetNs));
-                return report.deref();
-            } finally {
-                Var.popThreadBindings();
-            }
-        });
+        testNsFn = new StdFn1(44, "test-ns");
         ns.intern("test-ns", testNsFn);
 
-        ns.intern("run-test-var", Fn.of1("run-test-var", vObj -> {
-            Var v = (Var) vObj;
-            if (v == null || v.meta() == null || v.meta().valAt(Keyword.intern("test")) == null) {
-                PrintWriter err = errWriter();
-                err.println(v + " is not a test");
-                err.flush();
-                return null;
-            }
-            Atom report = new Atom(PersistentHashMap.create(
-                    kTest, 0L, kPass, 0L, kFail, 0L, kError, 0L));
-            Var.pushThreadBindings(Map.of(counters, report));
-            try {
-                ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                        kType, kBeginTestNs, Keyword.intern("ns"), v.ns));
-                testVarsFn.invoke(PersistentList.createFromArray(v));
-                ((Fn) reportVar.deref()).invoke(PersistentHashMap.create(
-                        kType, kEndTestNs, Keyword.intern("ns"), v.ns));
-                IPersistentMap m = (IPersistentMap) report.deref();
-                PersistentHashMap summary = PersistentHashMap.create(
-                        kTest, Numbers.toLong(m.valAt(kTest, 0L)),
-                        kPass, Numbers.toLong(m.valAt(kPass, 0L)),
-                        kFail, Numbers.toLong(m.valAt(kFail, 0L)),
-                        kError, Numbers.toLong(m.valAt(kError, 0L)),
-                        kType, kSummary);
-                ((Fn) reportVar.deref()).invoke(summary);
-                return summary;
-            } finally {
-                Var.popThreadBindings();
-            }
-        }));
-
-        ns.intern("__run-test-sym", Fn.of2("__run-test-sym", (nsNameObj, symObj) -> {
-            Symbol sym = (Symbol) symObj;
-            Namespace resolveNs = (nsNameObj instanceof Symbol nsSym) ? Namespace.find(nsSym) : null;
-            if (resolveNs == null) resolveNs = RT.currentNS();
-            Var v = Compiler.lookupVar(resolveNs, sym, false);
-            if (v == null) {
-                PrintWriter err = errWriter();
-                err.println("Unable to resolve " + sym + " to a test function");
-                err.flush();
-                return null;
-            }
-            return ns.findInternedVar(Symbol.intern("run-test-var")).invoke(v);
-        }));
-
-        ns.internMacro("run-test", Fn.of1("run-test", testSym ->
-                PersistentList.createFromArray(
-                        Symbol.intern("clojure.test", "__run-test-sym"),
-                        PersistentList.createFromArray(Symbol.intern("quote"), RT.currentNS().name),
-                        PersistentList.createFromArray(Symbol.intern("quote"), testSym))));
-
-        ns.intern("run-tests", Fn.ofVarargs("run-tests", args -> {
-            List<Namespace> targets = new ArrayList<>();
-            if (args.length == 0) {
-                targets.add(RT.currentNS());
-            } else {
-                for (Object a : args) {
-                    Namespace t = a instanceof Namespace n ? n : Namespace.find((Symbol) a);
-                    if (t == null) throw new IllegalArgumentException("No namespace: " + a);
-                    targets.add(t);
-                }
-            }
-            long totalTest = 0, totalPass = 0, totalFail = 0, totalErr = 0;
-            for (Namespace t : targets) {
-                IPersistentMap m = (IPersistentMap) testNsFn.invoke(t);
-                totalTest += Numbers.toLong(m.valAt(kTest, 0L));
-                totalPass += Numbers.toLong(m.valAt(kPass, 0L));
-                totalFail += Numbers.toLong(m.valAt(kFail, 0L));
-                totalErr += Numbers.toLong(m.valAt(kError, 0L));
-            }
-            PersistentHashMap summary = PersistentHashMap.create(
-                    kTest, totalTest, kPass, totalPass, kFail, totalFail, kError, totalErr,
-                    kType, kSummary);
-            ((Fn) reportVar.deref()).invoke(summary);
-            return summary;
-        }));
-
-        ns.intern("run-all-tests", Fn.of01("run-all-tests",
-                () -> {
-                    List<Object> all = new ArrayList<>(Namespace.all());
-                    return ((Fn) ns.findInternedVar(Symbol.intern("run-tests")).deref()).applyTo(all.toArray());
-                },
-                reObj -> {
-                    Pattern pat = reObj instanceof Pattern p ? p : Pattern.compile(String.valueOf(reObj));
-                    List<Object> matched = new ArrayList<>();
-                    for (Namespace n : Namespace.all()) {
-                        if (pat.matcher(n.name.name).find()) matched.add(n);
-                    }
-                    return ((Fn) ns.findInternedVar(Symbol.intern("run-tests")).deref()).applyTo(matched.toArray());
-                }));
+        ns.intern("run-test-var", new StdFn1(45, "run-test-var"));
+        ns.intern("__run-test-sym", new StdFn2(21, "__run-test-sym"));
+        ns.internMacro("run-test", new StdFn1(46, "run-test"));
+        ns.intern("run-tests", new StdFnV(14, "run-tests"));
+        ns.intern("run-all-tests", new StdFn01(1, 53, "run-all-tests"));
 
         LOADED.add("clojure.test");
     }
@@ -1483,80 +829,10 @@ public final class StdLib {
         Var printDocVar = RT.CLOJURE_NS.findInternedVar(Symbol.intern("print-doc"));
         if (printDocVar != null) ns.refer(Symbol.intern("print-doc"), printDocVar);
 
-        ns.intern("apropos", Fn.of1("apropos", strOrPat -> {
-            Pattern p = strOrPat instanceof Pattern pat ? pat : Pattern.compile(Pattern.quote(strOrPat.toString()));
-            boolean strMatch = !(strOrPat instanceof Pattern);
-            List<Symbol> found = new ArrayList<>();
-            for (Namespace n : Namespace.all()) {
-                for (Map.Entry<Symbol, Object> e : n.getMappings().entrySet()) {
-                    if (e.getValue() instanceof Var v && v.ns == n) {
-                        String symName = e.getKey().name;
-                        boolean matches = strMatch ? symName.contains(strOrPat.toString()) : p.matcher(symName).find();
-                        if (matches) found.add(Symbol.intern(n.name.name, symName));
-                    }
-                }
-            }
-            found.sort(Comparator.comparing(s -> s.ns + "/" + s.name));
-            return PersistentList.create(found);
-        }));
-
-        ns.intern("dir-fn", Fn.of1("dir-fn", nsSym -> {
-            Namespace target = nsSym instanceof Namespace n ? n : null;
-            if (target == null && nsSym instanceof Symbol s) {
-                target = RT.currentNS().lookupAlias(s);
-                if (target == null) target = Namespace.find(s);
-            }
-            if (target == null) throw new RuntimeException("No namespace: " + nsSym + " found");
-            List<Symbol> syms = new ArrayList<>();
-            for (Map.Entry<Symbol, Object> e : target.getMappings().entrySet()) {
-                if (e.getValue() instanceof Var v && v.ns == target) {
-                    syms.add(e.getKey());
-                }
-            }
-            syms.sort(Comparator.comparing(s -> s.name));
-            return PersistentList.create(syms);
-        }));
-
-        ns.internMacro("dir", Fn.of1("dir", nsSym ->
-                PersistentList.createFromArray(
-                        Symbol.intern("doseq"),
-                        PersistentVector.createOwning(
-                                Symbol.intern("v__"),
-                                PersistentList.createFromArray(Symbol.intern("clojure.repl", "dir-fn"),
-                                        PersistentList.createFromArray(Symbol.intern("quote"), nsSym))),
-                        PersistentList.createFromArray(Symbol.intern("println"), Symbol.intern("v__")))));
-
-        ns.intern("find-doc", Fn.of1("find-doc", reOrStr -> {
-            Pattern p = reOrStr instanceof Pattern pat ? pat : Pattern.compile(reOrStr.toString(), Pattern.CASE_INSENSITIVE);
-            PrintWriter out = outWriter();
-            Keyword docKw = Keyword.intern("doc");
-            for (Namespace n : Namespace.all()) {
-                List<Var> matched = new ArrayList<>();
-                for (Map.Entry<Symbol, Object> e : n.getMappings().entrySet()) {
-                    if (e.getValue() instanceof Var v && v.ns == n) {
-                        String name = v.sym.name;
-                        Object d = v.meta().valAt(docKw);
-                        String doc = d == null ? "" : d.toString();
-                        if (p.matcher(name).find() || (!doc.isEmpty() && p.matcher(doc).find())) {
-                            matched.add(v);
-                        }
-                    }
-                }
-                matched.sort(Comparator.comparing(v -> v.sym.name));
-                for (Var v : matched) {
-                    if (printDocVar != null && printDocVar.deref() instanceof Fn pd) {
-                        pd.invoke(v);
-                    } else {
-                        out.println("-------------------------");
-                        out.println(v.ns.name.name + "/" + v.sym.name);
-                        Object d = v.meta().valAt(docKw);
-                        if (d != null) out.println("  " + d);
-                    }
-                }
-            }
-            out.flush();
-            return null;
-        }));
+        ns.intern("apropos", new StdFn1(47, "apropos"));
+        ns.intern("dir-fn", new StdFn1(48, "dir-fn"));
+        ns.internMacro("dir", new StdFn1(49, "dir"));
+        ns.intern("find-doc", new StdFn1(50, "find-doc"));
 
         ns.intern("pst", new Fn.NamedFn("pst") {
             @Override public Object invoke() { return pstImpl(RT.STAR_E.deref(), 12); }
@@ -1567,56 +843,8 @@ public final class StdLib {
             @Override public Object invoke(Object e, Object depth) { return pstImpl(e, toInt(depth)); }
         });
 
-        ns.intern("source-fn", Fn.of1("source-fn", sym -> {
-            Object re = RT.READ_EVAL.deref();
-            if (!(re instanceof Boolean)) {
-                throw new IllegalStateException("Var clojure.core/*read-eval* is " + re + ", reading disabled");
-            }
-            Var v = resolveVarForRepl(sym);
-            if (v == null) return null;
-            Object fileObj = v.meta().valAt(Keyword.intern("file"));
-            Object lineObj = v.meta().valAt(Keyword.intern("line"));
-            if (fileObj == null || lineObj == null) return null;
-            int line = toInt(lineObj);
-            if (line <= 0) return null;
-            String file = fileObj.toString();
-            try (InputStream is = Files.exists(Path.of(file)) ? Files.newInputStream(Path.of(file))
-                    : RT.baseLoader().getResourceAsStream(file)) {
-                if (is == null) return null;
-                List<String> lines = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8)).lines().toList();
-                if (line > lines.size()) return null;
-                StringBuilder sb = new StringBuilder();
-                int depth = 0;
-                boolean started = false;
-                for (int i = line - 1; i < lines.size(); i++) {
-                    String l = lines.get(i);
-                    if (i > line - 1) sb.append('\n');
-                    sb.append(l);
-                    boolean inStr = false;
-                    for (int j = 0; j < l.length(); j++) {
-                        char c = l.charAt(j);
-                        if (c == '"' && (j == 0 || l.charAt(j - 1) != '\\')) inStr = !inStr;
-                        if (inStr) continue;
-                        if (c == ';') break;
-                        if (c == '(' || c == '[' || c == '{') { depth++; started = true; }
-                        else if (c == ')' || c == ']' || c == '}') depth--;
-                    }
-                    if (started && depth <= 0) break;
-                }
-                return sb.toString();
-            } catch (IOException e) {
-                return null;
-            }
-        }));
-
-        ns.internMacro("source", Fn.of1("source", n ->
-                PersistentList.createFromArray(
-                        Symbol.intern("println"),
-                        PersistentList.createFromArray(
-                                Symbol.intern("or"),
-                                PersistentList.createFromArray(Symbol.intern("clojure.repl", "source-fn"),
-                                        PersistentList.createFromArray(Symbol.intern("quote"), n)),
-                                "Source not found"))));
+        ns.intern("source-fn", new StdFn1(51, "source-fn"));
+        ns.internMacro("source", new StdFn1(52, "source"));
 
         LOADED.add("clojure.repl");
     }
@@ -1716,5 +944,1034 @@ public final class StdLib {
             return ps.meta() != null ? res.withMeta(ps.meta()) : res;
         }
         return form;
+    }
+
+    private static Object call0(int id) {
+        return switch (id) {
+            case 0 -> {
+                List<String> parts = new ArrayList<>();
+                for (ISeq s = RT.seq(testContextsVar.deref()); s != null; s = s.next()) {
+                    parts.add(String.valueOf(s.first()));
+                }
+                Collections.reverse(parts);
+                yield String.join(" ", parts);
+            }
+            case 1 -> {
+                List<Object> all = new ArrayList<>(Namespace.all());
+                yield ((Fn) testNs.findInternedVar(Symbol.intern("run-tests")).deref()).applyTo(all.toArray());
+            }
+            default -> throw new IllegalStateException("Unknown StdFn0 id: " + id);
+        };
+    }
+
+    private static Object call1(int id, Object a) {
+        return switch (id) {
+            case 0 -> a == null || a.toString().isBlank();
+            case 1 -> {
+                String str = a.toString();
+                if (str.isEmpty()) yield str;
+                yield Character.toUpperCase(str.charAt(0)) + str.substring(1).toLowerCase(Locale.ROOT);
+            }
+            case 2 -> a.toString().toLowerCase(Locale.ROOT);
+            case 3 -> a.toString().toUpperCase(Locale.ROOT);
+            case 4 -> new StringBuilder(a.toString()).reverse().toString();
+            case 5 -> a.toString().strip();
+            case 6 -> a.toString().stripLeading();
+            case 7 -> a.toString().stripTrailing();
+            case 8 -> {
+                String str = a.toString();
+                int end = str.length();
+                while (end > 0 && (str.charAt(end - 1) == '\n' || str.charAt(end - 1) == '\r')) end--;
+                yield str.substring(0, end);
+            }
+            case 9 -> PersistentVector.createOwning((Object[]) a.toString().split("\\r?\\n"));
+            case 10 -> Matcher.quoteReplacement(a.toString());
+            case 11 -> {
+                PersistentHashMap.TransientHashMap t = PersistentHashMap.EMPTY.asTransient();
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                    t = t.assoc(e.getValue(), e.getKey());
+                }
+                yield t.persistent();
+            }
+            case 12 -> postwalkImpl(KW_KEYS_FN, a);
+            case 13 -> {
+                if (a instanceof IPersistentMap pm) {
+                    PersistentHashMap.TransientHashMap t = PersistentHashMap.EMPTY.asTransient();
+                    for (ISeq s = pm.seq(); s != null; s = s.next()) {
+                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                        Object k = e.getKey() instanceof String str ? Keyword.intern(str) : e.getKey();
+                        t = t.assoc(k, e.getValue());
+                    }
+                    yield t.persistent();
+                }
+                yield a;
+            }
+            case 14 -> postwalkImpl(STR_KEYS_FN, a);
+            case 15 -> {
+                if (a instanceof IPersistentMap pm) {
+                    PersistentHashMap.TransientHashMap t = PersistentHashMap.EMPTY.asTransient();
+                    for (ISeq s = pm.seq(); s != null; s = s.next()) {
+                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                        Object k = e.getKey() instanceof Keyword kw ? kw.getName() : e.getKey();
+                        t = t.assoc(k, e.getValue());
+                    }
+                    yield t.persistent();
+                }
+                yield a;
+            }
+            case 16 -> postwalkImpl(POSTWALK_DEMO_FN, a);
+            case 17 -> {
+                System.out.println("Walked: " + RT.printString(a));
+                yield a;
+            }
+            case 18 -> prewalkImpl(PREWALK_DEMO_FN, a);
+            case 19 -> {
+                System.out.println("Walked: " + RT.printString(a));
+                yield a;
+            }
+            case 20 -> {
+                Var mx = RT.CLOJURE_NS.findInternedVar(Symbol.intern("macroexpand"));
+                Fn mxFn = mx != null ? (Fn) mx.deref() : null;
+                yield prewalkImpl(new MacroexpandAllFn(mxFn), a);
+            }
+            case 21 -> a;
+            case 22 -> asFileImpl(a);
+            case 23 -> asUrlImpl(a);
+            case 24 -> {
+                File f = (File) javaIoNs.findInternedVar(Symbol.intern("as-file")).invoke(a);
+                if (f == null) throw new IllegalArgumentException("Cannot coerce to File: null");
+                if (f.isAbsolute()) throw new IllegalArgumentException(f + " is not a relative path");
+                yield f.getPath();
+            }
+            case 25 -> {
+                Object aObj = testCountersVar.deref();
+                if (aObj instanceof Atom at) {
+                    at.swap(new IncCounterFn(a));
+                }
+                yield null;
+            }
+            case 26 -> {
+                StringBuilder sb = new StringBuilder();
+                for (ISeq s = RT.seq(testVarsVar.deref()); s != null; s = s.next()) {
+                    if (!sb.isEmpty()) sb.append(' ');
+                    Object v = s.first();
+                    sb.append(v instanceof Var vr ? vr.sym.name : String.valueOf(v));
+                }
+                yield sb.toString();
+            }
+            case 27 -> {
+                int n = toInt(a);
+                StackTraceElement[] st = new Throwable().getStackTrace();
+                if (n >= 0 && n < st.length) {
+                    StackTraceElement ste = st[n];
+                    yield PersistentVector.createOwning(ste.getFileName(), (long) ste.getLineNumber());
+                }
+                yield PersistentVector.createOwning(null, -1L);
+            }
+            case 28 -> a instanceof Fn;
+            case 29 -> {
+                if (!(a instanceof Map<?, ?>)) yield Boolean.FALSE;
+                long fails = Numbers.toLong(RT.get(a, K_FAIL, 0L));
+                long errs = Numbers.toLong(RT.get(a, K_ERROR, 0L));
+                yield fails == 0L && errs == 0L;
+            }
+            case 30 -> RT.get(a, K_TYPE);
+            case 31 -> null;
+            case 32 -> {
+                PrintWriter pw = testOutWriter();
+                Object tns = RT.get(a, K_NS);
+                pw.println("\nTesting " + (tns instanceof Namespace tn ? tn.name : tns));
+                pw.flush();
+                yield null;
+            }
+            case 33 -> {
+                PrintWriter pw = testOutWriter();
+                long totalTest = Numbers.toLong(RT.get(a, K_TEST, 0L));
+                long totalPass = Numbers.toLong(RT.get(a, K_PASS, 0L));
+                long totalFail = Numbers.toLong(RT.get(a, K_FAIL, 0L));
+                long totalErr = Numbers.toLong(RT.get(a, K_ERROR, 0L));
+                pw.println("Ran " + totalTest + " tests containing " + (totalPass + totalFail + totalErr) + " assertions.");
+                pw.println(totalFail + " failures, " + totalErr + " errors.");
+                pw.flush();
+                yield null;
+            }
+            case 34 -> {
+                ((Fn) testNs.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(K_PASS);
+                yield null;
+            }
+            case 35 -> {
+                ((Fn) testNs.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(K_FAIL);
+                String ctx = String.valueOf(((Fn) testNs.findInternedVar(Symbol.intern("testing-contexts-str")).deref()).invoke());
+                String vars = String.valueOf(((Fn) testNs.findInternedVar(Symbol.intern("testing-vars-str")).deref()).invoke(a));
+                PrintWriter pw = testOutWriter();
+                pw.println("FAIL in (" + vars + ")" + (ctx.isEmpty() ? "" : " " + ctx)
+                        + ": " + RT.get(a, K_MESSAGE, "")
+                        + " expected: " + RT.printString(RT.get(a, K_EXPECTED))
+                        + " actual: " + RT.printString(RT.get(a, K_ACTUAL)));
+                pw.flush();
+                yield null;
+            }
+            case 36 -> {
+                ((Fn) testNs.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(K_ERROR);
+                String ctx = String.valueOf(((Fn) testNs.findInternedVar(Symbol.intern("testing-contexts-str")).deref()).invoke());
+                String vars = String.valueOf(((Fn) testNs.findInternedVar(Symbol.intern("testing-vars-str")).deref()).invoke(a));
+                PrintWriter pw = testOutWriter();
+                pw.println("ERROR in (" + vars + ")" + (ctx.isEmpty() ? "" : " " + ctx)
+                        + ": " + RT.get(a, K_MESSAGE, "")
+                        + " expected: " + RT.printString(RT.get(a, K_EXPECTED))
+                        + " actual: " + RT.printString(RT.get(a, K_ACTUAL)));
+                pw.flush();
+                yield null;
+            }
+            case 37 -> ((Fn) testReportVar.deref()).invoke(a);
+            case 38 -> {
+                Fn combined = DEFAULT_FIXTURE_FN;
+                List<Fn> list = new ArrayList<>();
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    list.add((Fn) s.first());
+                }
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    combined = (Fn) composeFixturesFn.invoke(list.get(i), combined);
+                }
+                yield combined;
+            }
+            case 39 -> {
+                StackTraceElement[] st = (a instanceof StackTraceElement[] arr) ? arr : new StackTraceElement[0];
+                if (st.length > 0 && st[0] != null) {
+                    StackTraceElement s = st[0];
+                    yield PersistentHashMap.create(K_FILE, s.getFileName(), K_LINE, (long) s.getLineNumber());
+                }
+                yield PersistentHashMap.create(K_FILE, null, K_LINE, null);
+            }
+            case 40 -> ((Fn) a).invoke();
+            case 41 -> {
+                Var v = (Var) a;
+                Object tMeta = v.meta().valAt(K_TEST);
+                if (!RT.truthy(tMeta)) yield null;
+                ((Fn) testNs.findInternedVar(Symbol.intern("inc-report-counter")).deref()).invoke(K_TEST);
+                Var.pushThreadBindings(Map.of(testVarsVar, RT.conj(testVarsVar.deref(), v)));
+                try {
+                    ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                            K_TYPE, K_BEGIN_TEST_VAR, K_VAR, v));
+                    try {
+                        if (tMeta instanceof Fn tf) tf.invoke();
+                        else v.invoke();
+                    } catch (Throwable t) {
+                        ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                                K_TYPE, K_ERROR,
+                                K_MESSAGE, "Uncaught exception, not in assertion.",
+                                K_EXPECTED, null,
+                                K_ACTUAL, t));
+                    } finally {
+                        ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                                K_TYPE, K_END_TEST_VAR, K_VAR, v));
+                    }
+                } finally {
+                    Var.popThreadBindings();
+                }
+                yield null;
+            }
+            case 42 -> {
+                Map<Namespace, List<Var>> byNs = new LinkedHashMap<>();
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    if (s.first() instanceof Var v) {
+                        List<Var> list = byNs.get(v.ns);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            byNs.put(v.ns, list);
+                        }
+                        list.add(v);
+                    }
+                }
+                for (Map.Entry<Namespace, List<Var>> entry : byNs.entrySet()) {
+                    Namespace targetNs = entry.getKey();
+                    PersistentHashMap nsMeta = targetNs.meta();
+                    Fn onceFixture = (Fn) joinFixturesFn.invoke(nsMeta != null ? nsMeta.valAt(K_ONCE_FIXTURES) : null);
+                    Fn eachFixture = (Fn) joinFixturesFn.invoke(nsMeta != null ? nsMeta.valAt(K_EACH_FIXTURES) : null);
+                    onceFixture.invoke(new RunNsVarsFn(eachFixture, entry.getValue()));
+                }
+                yield null;
+            }
+            case 43 -> {
+                Namespace targetNs = a instanceof Namespace n ? n : Namespace.find((Symbol) a);
+                if (targetNs == null) yield null;
+                List<Var> vars = new ArrayList<>();
+                for (Map.Entry<Symbol, Object> e : targetNs.getMappings().entrySet()) {
+                    if (e.getValue() instanceof Var v && v.ns == targetNs && RT.truthy(v.meta().valAt(K_TEST))) {
+                        vars.add(v);
+                    }
+                }
+                yield testVarsFn.invoke(PersistentList.create(vars));
+            }
+            case 44 -> {
+                Namespace targetNs = a instanceof Namespace n ? n : Namespace.find((Symbol) a);
+                if (targetNs == null) throw new IllegalArgumentException("No namespace: " + a);
+                Atom report = new Atom(PersistentHashMap.create(
+                        K_TEST, 0L, K_PASS, 0L, K_FAIL, 0L, K_ERROR, 0L));
+                Var.pushThreadBindings(Map.of(testCountersVar, report));
+                try {
+                    ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                            K_TYPE, K_BEGIN_TEST_NS, K_NS, targetNs));
+                    Var hook = targetNs.findInternedVar(Symbol.intern("test-ns-hook"));
+                    if (hook != null && hook.isBound() && hook.deref() instanceof Fn hookFn) {
+                        hookFn.invoke();
+                    } else {
+                        testAllVarsFn.invoke(targetNs);
+                    }
+                    ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                            K_TYPE, K_END_TEST_NS, K_NS, targetNs));
+                    yield report.deref();
+                } finally {
+                    Var.popThreadBindings();
+                }
+            }
+            case 45 -> {
+                Var v = (Var) a;
+                if (v == null || v.meta() == null || v.meta().valAt(K_TEST) == null) {
+                    PrintWriter err = errWriter();
+                    err.println(v + " is not a test");
+                    err.flush();
+                    yield null;
+                }
+                Atom report = new Atom(PersistentHashMap.create(
+                        K_TEST, 0L, K_PASS, 0L, K_FAIL, 0L, K_ERROR, 0L));
+                Var.pushThreadBindings(Map.of(testCountersVar, report));
+                try {
+                    ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                            K_TYPE, K_BEGIN_TEST_NS, K_NS, v.ns));
+                    testVarsFn.invoke(PersistentList.createFromArray(v));
+                    ((Fn) testReportVar.deref()).invoke(PersistentHashMap.create(
+                            K_TYPE, K_END_TEST_NS, K_NS, v.ns));
+                    IPersistentMap m = (IPersistentMap) report.deref();
+                    PersistentHashMap summary = PersistentHashMap.create(
+                            K_TEST, Numbers.toLong(m.valAt(K_TEST, 0L)),
+                            K_PASS, Numbers.toLong(m.valAt(K_PASS, 0L)),
+                            K_FAIL, Numbers.toLong(m.valAt(K_FAIL, 0L)),
+                            K_ERROR, Numbers.toLong(m.valAt(K_ERROR, 0L)),
+                            K_TYPE, K_SUMMARY);
+                    ((Fn) testReportVar.deref()).invoke(summary);
+                    yield summary;
+                } finally {
+                    Var.popThreadBindings();
+                }
+            }
+            case 46 -> PersistentList.createFromArray(
+                    Symbol.intern("clojure.test", "__run-test-sym"),
+                    PersistentList.createFromArray(Symbol.intern("quote"), RT.currentNS().name),
+                    PersistentList.createFromArray(Symbol.intern("quote"), a));
+            case 47 -> {
+                Pattern p = a instanceof Pattern pat ? pat : Pattern.compile(Pattern.quote(a.toString()));
+                boolean strMatch = !(a instanceof Pattern);
+                List<Symbol> found = new ArrayList<>();
+                for (Namespace n : Namespace.all()) {
+                    for (Map.Entry<Symbol, Object> e : n.getMappings().entrySet()) {
+                        if (e.getValue() instanceof Var v && v.ns == n) {
+                            String symName = e.getKey().name;
+                            boolean matches = strMatch ? symName.contains(a.toString()) : p.matcher(symName).find();
+                            if (matches) found.add(Symbol.intern(n.name.name, symName));
+                        }
+                    }
+                }
+                found.sort(new Comparator<Symbol>() {
+                    @Override public int compare(Symbol s1, Symbol s2) {
+                        int c = s1.ns.compareTo(s2.ns);
+                        return c != 0 ? c : s1.name.compareTo(s2.name);
+                    }
+                });
+                yield PersistentList.create(found);
+            }
+            case 48 -> {
+                Namespace target = a instanceof Namespace n ? n : null;
+                if (target == null && a instanceof Symbol s) {
+                    target = RT.currentNS().lookupAlias(s);
+                    if (target == null) target = Namespace.find(s);
+                }
+                if (target == null) throw new RuntimeException("No namespace: " + a + " found");
+                List<Symbol> syms = new ArrayList<>();
+                for (Map.Entry<Symbol, Object> e : target.getMappings().entrySet()) {
+                    if (e.getValue() instanceof Var v && v.ns == target) {
+                        syms.add(e.getKey());
+                    }
+                }
+                syms.sort(new Comparator<Symbol>() {
+                    @Override public int compare(Symbol s1, Symbol s2) {
+                        return s1.name.compareTo(s2.name);
+                    }
+                });
+                yield PersistentList.create(syms);
+            }
+            case 49 -> PersistentList.createFromArray(
+                    Symbol.intern("doseq"),
+                    PersistentVector.createOwning(
+                            Symbol.intern("v__"),
+                            PersistentList.createFromArray(Symbol.intern("clojure.repl", "dir-fn"),
+                                    PersistentList.createFromArray(Symbol.intern("quote"), a))),
+                    PersistentList.createFromArray(Symbol.intern("println"), Symbol.intern("v__")));
+            case 50 -> {
+                Pattern p = a instanceof Pattern pat ? pat : Pattern.compile(a.toString(), Pattern.CASE_INSENSITIVE);
+                PrintWriter out = outWriter();
+                Var printDocVar = RT.CLOJURE_NS.findInternedVar(Symbol.intern("print-doc"));
+                for (Namespace n : Namespace.all()) {
+                    List<Var> matched = new ArrayList<>();
+                    for (Map.Entry<Symbol, Object> e : n.getMappings().entrySet()) {
+                        if (e.getValue() instanceof Var v && v.ns == n) {
+                            String name = v.sym.name;
+                            Object d = v.meta().valAt(K_DOC);
+                            String doc = d == null ? "" : d.toString();
+                            if (p.matcher(name).find() || (!doc.isEmpty() && p.matcher(doc).find())) {
+                                matched.add(v);
+                            }
+                        }
+                    }
+                    matched.sort(new Comparator<Var>() {
+                        @Override public int compare(Var v1, Var v2) {
+                            return v1.sym.name.compareTo(v2.sym.name);
+                        }
+                    });
+                    for (Var v : matched) {
+                        if (printDocVar != null && printDocVar.deref() instanceof Fn pd) {
+                            pd.invoke(v);
+                        } else {
+                            out.println("-------------------------");
+                            out.println(v.ns.name.name + "/" + v.sym.name);
+                            Object d = v.meta().valAt(K_DOC);
+                            if (d != null) out.println("  " + d);
+                        }
+                    }
+                }
+                out.flush();
+                yield null;
+            }
+            case 51 -> {
+                Object re = RT.READ_EVAL.deref();
+                if (!(re instanceof Boolean)) {
+                    throw new IllegalStateException("Var clojure.core/*read-eval* is " + re + ", reading disabled");
+                }
+                Var v = resolveVarForRepl(a);
+                if (v == null) yield null;
+                Object fileObj = v.meta().valAt(K_FILE);
+                Object lineObj = v.meta().valAt(K_LINE);
+                if (fileObj == null || lineObj == null) yield null;
+                int line = toInt(lineObj);
+                if (line <= 0) yield null;
+                String file = fileObj.toString();
+                try (InputStream is = Files.exists(Path.of(file)) ? Files.newInputStream(Path.of(file))
+                        : RT.baseLoader().getResourceAsStream(file)) {
+                    if (is == null) yield null;
+                    List<String> lines = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8)).lines().toList();
+                    if (line > lines.size()) yield null;
+                    StringBuilder sb = new StringBuilder();
+                    int depth = 0;
+                    boolean started = false;
+                    for (int i = line - 1; i < lines.size(); i++) {
+                        String l = lines.get(i);
+                        if (i > line - 1) sb.append('\n');
+                        sb.append(l);
+                        boolean inStr = false;
+                        for (int j = 0; j < l.length(); j++) {
+                            char c = l.charAt(j);
+                            if (c == '"' && (j == 0 || l.charAt(j - 1) != '\\')) inStr = !inStr;
+                            if (inStr) continue;
+                            if (c == ';') break;
+                            if (c == '(' || c == '[' || c == '{') { depth++; started = true; }
+                            else if (c == ')' || c == ']' || c == '}') depth--;
+                        }
+                        if (started && depth <= 0) break;
+                    }
+                    yield sb.toString();
+                } catch (IOException e) {
+                    yield null;
+                }
+            }
+            case 52 -> PersistentList.createFromArray(
+                    Symbol.intern("println"),
+                    PersistentList.createFromArray(
+                            Symbol.intern("or"),
+                            PersistentList.createFromArray(Symbol.intern("clojure.repl", "source-fn"),
+                                    PersistentList.createFromArray(Symbol.intern("quote"), a)),
+                            "Source not found"));
+            case 53 -> {
+                Pattern pat = a instanceof Pattern p ? p : Pattern.compile(String.valueOf(a));
+                List<Object> matched = new ArrayList<>();
+                for (Namespace n : Namespace.all()) {
+                    if (pat.matcher(n.name.name).find()) matched.add(n);
+                }
+                yield ((Fn) testNs.findInternedVar(Symbol.intern("run-tests")).deref()).applyTo(matched.toArray());
+            }
+            case 54 -> joinStrings("", a);
+            case 55 -> Reader.readEdnString(null, (String) a);
+            case 56 -> RT.baseLoader().getResource(a.toString());
+            case 57 -> {
+                File file = asFileImpl(a);
+                if (file != null && !file.delete()) {
+                    throw RT.sneakyThrow(new IOException("Couldn't delete " + file));
+                }
+                yield Boolean.TRUE;
+            }
+            default -> throw new IllegalStateException("Unknown StdFn1 id: " + id);
+        };
+    }
+
+    private static Object call2(int id, Object a, Object b) {
+        return switch (id) {
+            case 0 -> a.toString().endsWith(b.toString());
+            case 1 -> a.toString().startsWith(b.toString());
+            case 2 -> a.toString().contains(b.toString());
+            case 3 -> {
+                String str = a.toString();
+                StringBuilder sb = new StringBuilder(str.length());
+                Fn fn = b instanceof Fn f ? f : null;
+                for (int i = 0; i < str.length(); i++) {
+                    char c = str.charAt(i);
+                    Object rep = fn != null ? fn.invoke(c) : RT.get(b, c);
+                    if (rep != null) sb.append(rep);
+                    else sb.append(c);
+                }
+                yield sb.toString();
+            }
+            case 4 -> {
+                Fn p = (Fn) a;
+                PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
+                for (ISeq s = RT.seq(b); s != null; s = s.next()) {
+                    Object elem = s.first();
+                    if (RT.truthy(p.invoke(elem))) t = t.conj(elem);
+                }
+                PersistentHashSet res = t.persistent();
+                if (b instanceof IMeta im && im.meta() != null) res = res.withMeta(im.meta());
+                yield res;
+            }
+            case 5 -> {
+                if (a == null) yield Boolean.TRUE;
+                if (b == null) yield RT.count(a) == 0 ? Boolean.TRUE : Boolean.FALSE;
+                if (RT.count(a) > RT.count(b)) yield Boolean.FALSE;
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    boolean has = (b instanceof Set<?> set) ? set.contains(s.first()) : RT.contains(b, s.first());
+                    if (!has) yield Boolean.FALSE;
+                }
+                yield Boolean.TRUE;
+            }
+            case 6 -> {
+                if (b == null) yield Boolean.TRUE;
+                if (a == null) yield RT.count(b) == 0 ? Boolean.TRUE : Boolean.FALSE;
+                if (RT.count(a) < RT.count(b)) yield Boolean.FALSE;
+                for (ISeq s = RT.seq(b); s != null; s = s.next()) {
+                    boolean has = (a instanceof Set<?> set) ? set.contains(s.first()) : RT.contains(a, s.first());
+                    if (!has) yield Boolean.FALSE;
+                }
+                yield Boolean.TRUE;
+            }
+            case 7 -> renameKeysImpl(a, b);
+            case 8 -> {
+                Set<Object> keySet = toKeySet(b);
+                PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    t = t.conj(selectKeysSet(s.first(), keySet));
+                }
+                PersistentHashSet res = t.persistent();
+                if (a instanceof IMeta im && im.meta() != null) res = res.withMeta(im.meta());
+                yield res;
+            }
+            case 9 -> {
+                PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    t = t.conj(renameKeysImpl(s.first(), b));
+                }
+                PersistentHashSet res = t.persistent();
+                if (a instanceof IMeta im && im.meta() != null) res = res.withMeta(im.meta());
+                yield res;
+            }
+            case 10 -> {
+                Set<Object> keySet = toKeySet(b);
+                Map<Object, PersistentHashSet.TransientHashSet> groups = new LinkedHashMap<>();
+                for (ISeq s = RT.seq(a); s != null; s = s.next()) {
+                    Object row = s.first();
+                    Object ik = selectKeysSet(row, keySet);
+                    PersistentHashSet.TransientHashSet g = groups.get(ik);
+                    if (g == null) {
+                        g = PersistentHashSet.EMPTY.asTransient();
+                        groups.put(ik, g);
+                    }
+                    g.conj(row);
+                }
+                PersistentHashMap.TransientHashMap ret = PersistentHashMap.EMPTY.asTransient();
+                for (Map.Entry<Object, PersistentHashSet.TransientHashSet> e : groups.entrySet()) {
+                    ret = ret.assoc(e.getKey(), e.getValue().persistent());
+                }
+                yield ret.persistent();
+            }
+            case 11 -> postwalkImpl((Fn) a, b);
+            case 12 -> prewalkImpl((Fn) a, b);
+            case 13 -> postwalkImpl(new ReplaceInnerFn("postwalk-replace-fn", a), b);
+            case 14 -> prewalkImpl(new ReplaceInnerFn("prewalk-replace-fn", a), b);
+            case 15 -> {
+                try {
+                    yield openInputStream(a);
+                } catch (IOException e) {
+                    throw RT.sneakyThrow(e);
+                }
+            }
+            case 16 -> {
+                try {
+                    boolean append = b instanceof Map<?, ?> m && RT.truthy(m.get(K_APPEND));
+                    yield openOutputStream(a, append);
+                } catch (IOException e) {
+                    throw RT.sneakyThrow(e);
+                }
+            }
+            case 17 -> {
+                try {
+                    if (a instanceof java.io.Reader r) yield r instanceof BufferedReader ? r : new BufferedReader(r);
+                    java.nio.charset.Charset cs = charsetFromOpts(b);
+                    InputStream is = (InputStream) javaIoNs.findInternedVar(Symbol.intern("make-input-stream")).invoke(a, b);
+                    yield new BufferedReader(new InputStreamReader(is, cs));
+                } catch (Exception e) {
+                    throw RT.sneakyThrow(e);
+                }
+            }
+            case 18 -> {
+                try {
+                    if (a instanceof Writer w) yield w instanceof BufferedWriter ? w : new BufferedWriter(w);
+                    java.nio.charset.Charset cs = charsetFromOpts(b);
+                    OutputStream os = (OutputStream) javaIoNs.findInternedVar(Symbol.intern("make-output-stream")).invoke(a, b);
+                    yield new BufferedWriter(new OutputStreamWriter(os, cs));
+                } catch (Exception e) {
+                    throw RT.sneakyThrow(e);
+                }
+            }
+            case 19 -> new ComposedFixtureFn((Fn) a, (Fn) b);
+            case 20 -> {
+                Throwable t = (Throwable) a;
+                int depth = toInt(b);
+                StackTraceElement[] st = t.getStackTrace();
+                if (depth >= 0 && depth < st.length) {
+                    StackTraceElement s = st[depth];
+                    yield PersistentHashMap.create(K_FILE, s.getFileName(), K_LINE, (long) s.getLineNumber());
+                }
+                yield PersistentHashMap.create(K_FILE, null, K_LINE, null);
+            }
+            case 21 -> {
+                Symbol sym = (Symbol) b;
+                Namespace resolveNs = (a instanceof Symbol nsSym) ? Namespace.find(nsSym) : null;
+                if (resolveNs == null) resolveNs = RT.currentNS();
+                Var v = Compiler.lookupVar(resolveNs, sym, false);
+                if (v == null) {
+                    PrintWriter err = errWriter();
+                    err.println("Unable to resolve " + sym + " to a test function");
+                    err.flush();
+                    yield null;
+                }
+                yield testNs.findInternedVar(Symbol.intern("run-test-var")).invoke(v);
+            }
+            case 22 -> joinStrings(a.toString(), b);
+            case 23 -> Reader.readEdnString(a instanceof Map<?, ?> m ? m : null, (String) b);
+            case 24 -> ((ClassLoader) b).getResource(a.toString());
+            case 25 -> {
+                File file = asFileImpl(a);
+                if (file == null) yield RT.truthy(b) ? b : Boolean.FALSE;
+                if (!file.delete()) {
+                    if (RT.truthy(b)) yield b;
+                    throw RT.sneakyThrow(new IOException("Couldn't delete " + file));
+                }
+                yield Boolean.TRUE;
+            }
+            case 26 -> {
+                String str = a.toString();
+                int idx = b instanceof Character c ? str.indexOf(c) : str.indexOf(b.toString());
+                yield idx < 0 ? null : (long) idx;
+            }
+            case 27 -> {
+                String str = a.toString();
+                int idx = b instanceof Character c ? str.lastIndexOf(c) : str.lastIndexOf(b.toString());
+                yield idx < 0 ? null : (long) idx;
+            }
+            case 28 -> PersistentVector.createOwning((Object[]) ((Pattern) b).split(a.toString()));
+            case 29 -> joinImpl(a, b, null);
+            default -> throw new IllegalStateException("Unknown StdFn2 id: " + id);
+        };
+    }
+
+    private static Object call3(int id, Object a, Object b, Object c) {
+        return switch (id) {
+            case 0 -> {
+                String str = a.toString();
+                if (b instanceof Character ch && c instanceof Character rc) {
+                    yield str.replace(ch, rc);
+                }
+                if (b instanceof CharSequence cs && c instanceof CharSequence rcs) {
+                    yield str.replace(cs, rcs);
+                }
+                if (b instanceof Pattern p) {
+                    if (c instanceof Fn fn) {
+                        Matcher m = p.matcher(str);
+                        StringBuilder sb = new StringBuilder();
+                        while (m.find()) {
+                            int gc = m.groupCount();
+                            Object matchArg;
+                            if (gc == 0) {
+                                matchArg = m.group();
+                            } else {
+                                Object[] groups = new Object[gc + 1];
+                                for (int i = 0; i <= gc; i++) groups[i] = m.group(i);
+                                matchArg = PersistentVector.createOwning(groups);
+                            }
+                            m.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf(fn.invoke(matchArg))));
+                        }
+                        m.appendTail(sb);
+                        yield sb.toString();
+                    }
+                    yield p.matcher(str).replaceAll(c.toString());
+                }
+                throw new IllegalArgumentException("Invalid match type for replace: " + b);
+            }
+            case 1 -> {
+                String str = a.toString();
+                if (b instanceof Character ch && c instanceof Character rc) {
+                    int idx = str.indexOf(ch);
+                    yield idx < 0 ? str : str.substring(0, idx) + rc + str.substring(idx + 1);
+                }
+                if (b instanceof CharSequence cs) {
+                    yield Pattern.compile(Pattern.quote(cs.toString())).matcher(str)
+                            .replaceFirst(Matcher.quoteReplacement(c.toString()));
+                }
+                if (b instanceof Pattern p) {
+                    if (c instanceof Fn fn) {
+                        Matcher m = p.matcher(str);
+                        if (!m.find()) yield str;
+                        int gc = m.groupCount();
+                        Object matchArg;
+                        if (gc == 0) {
+                            matchArg = m.group();
+                        } else {
+                            Object[] groups = new Object[gc + 1];
+                            for (int i = 0; i <= gc; i++) groups[i] = m.group(i);
+                            matchArg = PersistentVector.createOwning(groups);
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        m.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf(fn.invoke(matchArg))));
+                        m.appendTail(sb);
+                        yield sb.toString();
+                    }
+                    yield p.matcher(str).replaceFirst(c.toString());
+                }
+                throw new IllegalArgumentException("Invalid match type for replace-first: " + b);
+            }
+            case 2 -> walkImpl((Fn) a, (Fn) b, c);
+            case 3 -> {
+                String str = a.toString();
+                int f = (int) Numbers.toLong(c);
+                int idx = b instanceof Character ch ? str.indexOf(ch, f) : str.indexOf(b.toString(), f);
+                yield idx < 0 ? null : (long) idx;
+            }
+            case 4 -> {
+                String str = a.toString();
+                int f = (int) Numbers.toLong(c);
+                int idx = b instanceof Character ch ? str.lastIndexOf(ch, f) : str.lastIndexOf(b.toString(), f);
+                yield idx < 0 ? null : (long) idx;
+            }
+            case 5 -> PersistentVector.createOwning((Object[]) ((Pattern) b).split(a.toString(), (int) Numbers.toLong(c)));
+            case 6 -> joinImpl(a, b, c);
+            default -> throw new IllegalStateException("Unknown StdFn3 id: " + id);
+        };
+    }
+
+    private static Object callV(int id, Object[] args) {
+        return switch (id) {
+            case 0 -> {
+                if (args.length == 0) yield PersistentHashSet.EMPTY;
+                if (args.length == 1) yield args[0];
+                PersistentHashSet.TransientHashSet t;
+                int startIdx = 0;
+                if (args[0] instanceof PersistentHashSet phs) {
+                    t = phs.asTransient();
+                    startIdx = 1;
+                } else {
+                    t = PersistentHashSet.EMPTY.asTransient();
+                }
+                for (int i = startIdx; i < args.length; i++) {
+                    for (ISeq s = RT.seq(args[i]); s != null; s = s.next()) t = t.conj(s.first());
+                }
+                yield t.persistent();
+            }
+            case 1 -> {
+                if (args.length == 0) throw new clojure.lang.ArityException(0, "clojure.set/intersection");
+                if (args.length == 1) yield args[0];
+                if (args[0] == null) yield PersistentHashSet.EMPTY;
+                for (int i = 1; i < args.length; i++) {
+                    if (args[i] == null) yield PersistentHashSet.EMPTY;
+                }
+                PersistentHashSet.TransientHashSet t = PersistentHashSet.EMPTY.asTransient();
+                for (ISeq s = RT.seq(args[0]); s != null; s = s.next()) {
+                    Object elem = s.first();
+                    boolean inAll = true;
+                    for (int i = 1; i < args.length; i++) {
+                        boolean has = (args[i] instanceof Set<?> set) ? set.contains(elem) : RT.contains(args[i], elem);
+                        if (!has) {
+                            inAll = false;
+                            break;
+                        }
+                    }
+                    if (inAll) t = t.conj(elem);
+                }
+                yield t.persistent();
+            }
+            case 2 -> {
+                if (args.length == 0) yield PersistentHashSet.EMPTY;
+                if (args[0] == null) yield null;
+                Object result = args[0];
+                for (int i = 1; i < args.length; i++) {
+                    for (ISeq s = RT.seq(args[i]); s != null; s = s.next()) {
+                        if (result instanceof PersistentHashSet phs) {
+                            result = phs.disjoin(s.first());
+                        } else if (result instanceof PersistentTreeSet pts) {
+                            result = pts.disjoin(s.first());
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                yield result;
+            }
+            case 3 -> {
+                Var asFileVar = javaIoNs.findInternedVar(Symbol.intern("as-file"));
+                if (args.length == 1) yield asFileVar.invoke(args[0]);
+                File f = (File) asFileVar.invoke(args[0]);
+                for (int i = 1; i < args.length; i++) f = new File(f, args[i].toString());
+                yield f;
+            }
+            case 4 -> {
+                Var asFileVar = javaIoNs.findInternedVar(Symbol.intern("as-file"));
+                File f = (File) asFileVar.invoke(args[0]);
+                for (int i = 1; i < args.length; i++) f = new File(f, args[i].toString());
+                File parent = f != null ? f.getParentFile() : null;
+                yield parent != null ? parent.mkdirs() : Boolean.FALSE;
+            }
+            case 5 -> {
+                try {
+                    Object in = args[0];
+                    Object out = args[1];
+                    int bufSize = 8192;
+                    if (in instanceof InputStream is) {
+                        if (out instanceof OutputStream os) {
+                            is.transferTo(os);
+                        } else if (out instanceof File || out instanceof Path || out instanceof String || out instanceof URI || out instanceof URL) {
+                            try (OutputStream os = openOutputStream(out, false)) { is.transferTo(os); }
+                        } else if (out instanceof Writer w) {
+                            new InputStreamReader(is, StandardCharsets.UTF_8).transferTo(w);
+                            w.flush();
+                        }
+                        yield null;
+                    }
+                    if (in instanceof java.io.Reader r) {
+                        if (out instanceof Writer w) {
+                            r.transferTo(w);
+                            w.flush();
+                        } else if (out instanceof OutputStream os) {
+                            Writer w = new OutputStreamWriter(os, StandardCharsets.UTF_8);
+                            r.transferTo(w);
+                            w.flush();
+                        } else {
+                            try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
+                                r.transferTo(w);
+                            }
+                        }
+                        yield null;
+                    }
+                    if (in instanceof byte[] bytes) {
+                        if (out instanceof OutputStream os) {
+                            os.write(bytes);
+                        } else if (out instanceof Writer w) {
+                            w.write(new String(bytes, StandardCharsets.UTF_8));
+                            w.flush();
+                        } else {
+                            try (OutputStream os = openOutputStream(out, false)) { os.write(bytes); }
+                        }
+                        yield null;
+                    }
+                    if (in instanceof File f) {
+                        if (out instanceof OutputStream os) {
+                            Files.copy(f.toPath(), os);
+                        } else if (out instanceof File of) {
+                            Files.copy(f.toPath(), of.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        } else if (out instanceof Writer w) {
+                            try (java.io.Reader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) { r.transferTo(w); w.flush(); }
+                        } else {
+                            try (OutputStream os = openOutputStream(out, false)) { Files.copy(f.toPath(), os); }
+                        }
+                        yield null;
+                    }
+                    if (in instanceof char[] chars) {
+                        if (out instanceof Writer w) {
+                            w.write(chars);
+                            w.flush();
+                        } else if (out instanceof OutputStream os) {
+                            os.write(new String(chars).getBytes(StandardCharsets.UTF_8));
+                        } else {
+                            try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
+                                w.write(chars);
+                            }
+                        }
+                        yield null;
+                    }
+                    if (in instanceof CharSequence cs) {
+                        if (out instanceof Writer w) {
+                            w.write(cs.toString());
+                            w.flush();
+                        } else if (out instanceof OutputStream os) {
+                            os.write(cs.toString().getBytes(StandardCharsets.UTF_8));
+                        } else {
+                            try (Writer w = new BufferedWriter(new OutputStreamWriter(openOutputStream(out, false), StandardCharsets.UTF_8))) {
+                                w.write(cs.toString());
+                            }
+                        }
+                        yield null;
+                    }
+                    Var mis = javaIoNs.findInternedVar(Symbol.intern("make-input-stream"));
+                    Var mos = javaIoNs.findInternedVar(Symbol.intern("make-output-stream"));
+                    try (InputStream is = (InputStream) mis.invoke(in, null);
+                         OutputStream os = (OutputStream) mos.invoke(out, null)) {
+                        byte[] buf = new byte[bufSize];
+                        int n;
+                        while ((n = is.read(buf)) >= 0) os.write(buf, 0, n);
+                    }
+                    yield null;
+                } catch (IOException e) {
+                    throw RT.sneakyThrow(e);
+                }
+            }
+            case 6 -> {
+                List<Object> form = new ArrayList<>();
+                form.add(Symbol.intern("clojure.core", "binding"));
+                form.add(PersistentVector.createOwning(
+                        Symbol.intern("clojure.core", "*out*"),
+                        Symbol.intern("clojure.test", "*test-out*")));
+                Collections.addAll(form, args);
+                yield PersistentList.create(form);
+            }
+            case 7 -> {
+                Symbol name = (Symbol) args[0];
+                PersistentHashMap baseMeta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
+                Symbol named = name.withMeta(baseMeta.assoc(K_TEST, Boolean.TRUE));
+                List<Object> body = new ArrayList<>();
+                body.add(Symbol.intern("do"));
+                for (int i = 1; i < args.length; i++) body.add(args[i]);
+                yield PersistentList.createFromArray(
+                        Symbol.intern("defn"), named, PersistentVector.EMPTY, PersistentList.create(body));
+            }
+            case 8 -> {
+                Symbol name = (Symbol) args[0];
+                PersistentHashMap baseMeta = name.meta() != null ? name.meta() : PersistentHashMap.EMPTY;
+                Symbol named = name.withMeta(baseMeta.assoc(K_TEST, Boolean.TRUE).assoc(Keyword.intern("private"), Boolean.TRUE));
+                List<Object> body = new ArrayList<>();
+                body.add(Symbol.intern("do"));
+                for (int i = 1; i < args.length; i++) body.add(args[i]);
+                yield PersistentList.createFromArray(
+                        Symbol.intern("defn"), named, PersistentVector.EMPTY, PersistentList.create(body));
+            }
+            case 9 -> {
+                Symbol name = (Symbol) args[0];
+                List<Object> body = new ArrayList<>();
+                body.add(Symbol.intern("fn"));
+                body.add(PersistentVector.EMPTY);
+                for (int i = 1; i < args.length; i++) body.add(args[i]);
+                yield PersistentList.createFromArray(
+                        Symbol.intern("clojure.core", "alter-meta!"),
+                        PersistentList.createFromArray(Symbol.intern("var"), name),
+                        Symbol.intern("clojure.core", "assoc"),
+                        K_TEST,
+                        PersistentList.create(body));
+            }
+            case 10 -> {
+                Object defForm = args[0];
+                Object defName = RT.second(defForm);
+                List<Object> setTestArgs = new ArrayList<>();
+                setTestArgs.add(Symbol.intern("clojure.test", "set-test"));
+                setTestArgs.add(defName);
+                for (int i = 1; i < args.length; i++) setTestArgs.add(args[i]);
+                yield PersistentList.createFromArray(
+                        Symbol.intern("do"),
+                        defForm,
+                        PersistentList.create(setTestArgs));
+            }
+            case 11 -> {
+                Object desc = args[0];
+                List<Object> body = new ArrayList<>();
+                body.add(Symbol.intern("clojure.core", "binding"));
+                body.add(PersistentVector.createOwning(
+                        Symbol.intern("clojure.test", "*testing-contexts*"),
+                        PersistentList.createFromArray(
+                                Symbol.intern("clojure.core", "conj"),
+                                Symbol.intern("clojure.test", "*testing-contexts*"),
+                                desc)));
+                for (int i = 1; i < args.length; i++) body.add(args[i]);
+                yield PersistentList.create(body);
+            }
+            case 12 -> {
+                Object fixtureType = args[0];
+                List<Object> fns = new ArrayList<>();
+                for (int i = 1; i < args.length; i++) fns.add(args[i]);
+                Keyword metaKey;
+                if (K_ONCE.equals(fixtureType)) metaKey = K_ONCE_FIXTURES;
+                else if (K_EACH.equals(fixtureType)) metaKey = K_EACH_FIXTURES;
+                else throw new IllegalArgumentException("use-fixtures expects :once or :each, got: " + fixtureType);
+                Namespace cur = RT.currentNS();
+                PersistentHashMap curMeta = cur.meta() != null ? cur.meta() : PersistentHashMap.EMPTY;
+                cur.resetMeta(curMeta.assoc(metaKey, PersistentVector.create(fns)));
+                yield null;
+            }
+            case 13 -> {
+                if (args.length < 2 || !(args[0] instanceof PersistentVector argv)) {
+                    throw new IllegalArgumentException("are requires a parameter vector and template expression");
+                }
+                Object expr = args[1];
+                int arity = argv.count();
+                if (arity == 0) {
+                    yield args.length == 2
+                            ? PersistentList.createFromArray(Symbol.intern("clojure.test", "is"), expr)
+                            : Boolean.TRUE;
+                }
+                if (((args.length - 2) % arity) != 0) {
+                    throw new IllegalArgumentException("The number of args doesn't match are's argv.");
+                }
+                List<Object> body = new ArrayList<>();
+                body.add(Symbol.intern("do"));
+                for (int i = 2; i < args.length; i += arity) {
+                    Map<Symbol, Object> subs = new HashMap<>();
+                    for (int j = 0; j < arity; j++) {
+                        subs.put(((Symbol) argv.nth(j)).withMeta(null), args[i + j]);
+                    }
+                    body.add(PersistentList.createFromArray(
+                            Symbol.intern("clojure.test", "is"),
+                            substituteAreTemplate(expr, subs)));
+                }
+                yield PersistentList.create(body);
+            }
+            case 14 -> {
+                List<Namespace> targets = new ArrayList<>();
+                if (args.length == 0) {
+                    targets.add(RT.currentNS());
+                } else {
+                    for (Object a : args) {
+                        Namespace t = a instanceof Namespace n ? n : Namespace.find((Symbol) a);
+                        if (t == null) throw new IllegalArgumentException("No namespace: " + a);
+                        targets.add(t);
+                    }
+                }
+                long totalTest = 0, totalPass = 0, totalFail = 0, totalErr = 0;
+                for (Namespace t : targets) {
+                    IPersistentMap m = (IPersistentMap) testNsFn.invoke(t);
+                    totalTest += Numbers.toLong(m.valAt(K_TEST, 0L));
+                    totalPass += Numbers.toLong(m.valAt(K_PASS, 0L));
+                    totalFail += Numbers.toLong(m.valAt(K_FAIL, 0L));
+                    totalErr += Numbers.toLong(m.valAt(K_ERROR, 0L));
+                }
+                PersistentHashMap summary = PersistentHashMap.create(
+                        K_TEST, totalTest, K_PASS, totalPass, K_FAIL, totalFail, K_ERROR, totalErr,
+                        K_TYPE, K_SUMMARY);
+                ((Fn) testReportVar.deref()).invoke(summary);
+                yield summary;
+            }
+            default -> throw new IllegalStateException("Unknown StdFnV id: " + id);
+        };
     }
 }
