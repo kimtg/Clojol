@@ -80,65 +80,65 @@ public final class Numbers {
         return toLong(o);
     }
 
+    private static IllegalArgumentException outOfRange(String type, long l) {
+        return new IllegalArgumentException("Value out of range for " + type + ": " + l);
+    }
+
+    private static IllegalArgumentException outOfRange(String type, double d) {
+        return new IllegalArgumentException("Value out of range for " + type + ": " + d);
+    }
+
     public static int intCast(long l) {
-        if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for int: " + l);
-        }
-        return (int) l;
+        int i = (int) l;
+        if (i != l) throw outOfRange("int", l);
+        return i;
     }
 
     public static int intCast(Object o) {
         long l = longCast(o);
-        if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for int: " + o);
-        }
-        return (int) l;
+        int i = (int) l;
+        if (i != l) throw new IllegalArgumentException("Value out of range for int: " + o);
+        return i;
     }
 
     public static short shortCast(long l) {
-        if (l < Short.MIN_VALUE || l > Short.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for short: " + l);
-        }
-        return (short) l;
+        short s = (short) l;
+        if (s != l) throw outOfRange("short", l);
+        return s;
     }
 
     public static short shortCast(Object o) {
         long l = longCast(o);
-        if (l < Short.MIN_VALUE || l > Short.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for short: " + o);
-        }
-        return (short) l;
+        short s = (short) l;
+        if (s != l) throw new IllegalArgumentException("Value out of range for short: " + o);
+        return s;
     }
 
     public static byte byteCast(long l) {
-        if (l < Byte.MIN_VALUE || l > Byte.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for byte: " + l);
-        }
-        return (byte) l;
+        byte b = (byte) l;
+        if (b != l) throw outOfRange("byte", l);
+        return b;
     }
 
     public static byte byteCast(Object o) {
         long l = longCast(o);
-        if (l < Byte.MIN_VALUE || l > Byte.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for byte: " + o);
-        }
-        return (byte) l;
+        byte b = (byte) l;
+        if (b != l) throw new IllegalArgumentException("Value out of range for byte: " + o);
+        return b;
     }
 
     public static char charCast(long l) {
-        if (l < Character.MIN_VALUE || l > Character.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for char: " + l);
-        }
-        return (char) l;
+        char c = (char) l;
+        if (c != l) throw outOfRange("char", l);
+        return c;
     }
 
     public static char charCast(Object o) {
         if (o instanceof Character c) return c;
         long l = longCast(o);
-        if (l < Character.MIN_VALUE || l > Character.MAX_VALUE) {
-            throw new IllegalArgumentException("Value out of range for char: " + o);
-        }
-        return (char) l;
+        char c = (char) l;
+        if (c != l) throw new IllegalArgumentException("Value out of range for char: " + o);
+        return c;
     }
 
     public static long uncheckedLong(Object o) {
@@ -824,7 +824,7 @@ public final class Numbers {
 
     public static float floatCast(double d) {
         if (!Double.isNaN(d) && !Double.isInfinite(d) && (d < -Float.MAX_VALUE || d > Float.MAX_VALUE)) {
-            throw new IllegalArgumentException("Value out of range for float: " + d);
+            throw outOfRange("float", d);
         }
         return (float) d;
     }

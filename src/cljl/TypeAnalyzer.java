@@ -1519,8 +1519,8 @@ public final class TypeAnalyzer {
             ValType ta = analyzeNode(a.a);
             ValType tb = analyzeNode(a.b);
             if (ta == ValType.BOTTOM || tb == ValType.BOTTOM) return record(n, ValType.BOTTOM);
-            if ((ta == ValType.DOUBLE || ta == ValType.LONG) && (tb == ValType.DOUBLE || tb == ValType.LONG)
-                    && (ta == ValType.DOUBLE || tb == ValType.DOUBLE)) {
+            if ((isDoubleLike(ta) || isIntLike(ta)) && (isDoubleLike(tb) || isIntLike(tb))
+                    && (isDoubleLike(ta) || isDoubleLike(tb))) {
                 return record(n, ValType.DOUBLE);
             }
             return record(n, ValType.NUMBER);
@@ -2008,18 +2008,27 @@ public final class TypeAnalyzer {
         };
     }
 
+    static boolean isIntLike(ValType t) {
+        return t == ValType.LONG || (t.isRef() && (t.refClass == Integer.class
+                || t.refClass == Short.class || t.refClass == Byte.class));
+    }
+
+    static boolean isDoubleLike(ValType t) {
+        return t == ValType.DOUBLE || (t.isRef() && t.refClass == Float.class);
+    }
+
     private static ValType arithUnary(ValType t) {
         if (t == ValType.BOTTOM) return ValType.BOTTOM;
-        if (t == ValType.LONG) return ValType.LONG;
-        if (t == ValType.DOUBLE) return ValType.DOUBLE;
+        if (isIntLike(t)) return ValType.LONG;
+        if (isDoubleLike(t)) return ValType.DOUBLE;
         return ValType.NUMBER;
     }
 
     private static ValType arithBinary(ValType ta, ValType tb) {
         if (ta == ValType.BOTTOM || tb == ValType.BOTTOM) return ValType.BOTTOM;
-        if (ta == ValType.LONG && tb == ValType.LONG) return ValType.LONG;
-        if ((ta == ValType.DOUBLE || ta == ValType.LONG) && (tb == ValType.DOUBLE || tb == ValType.LONG)
-                && (ta == ValType.DOUBLE || tb == ValType.DOUBLE)) {
+        if (isIntLike(ta) && isIntLike(tb)) return ValType.LONG;
+        if ((isDoubleLike(ta) || isIntLike(ta)) && (isDoubleLike(tb) || isIntLike(tb))
+                && (isDoubleLike(ta) || isDoubleLike(tb))) {
             return ValType.DOUBLE;
         }
         return ValType.NUMBER;

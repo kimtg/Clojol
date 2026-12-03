@@ -1193,6 +1193,16 @@ public final class Interop {
         return null;
     }
 
+    private static Method pickPreferredCovariantMethod(Method current, Method candidate) {
+        if (current == null) return candidate;
+        if (current.isBridge() && !candidate.isBridge()) return candidate;
+        if (candidate.isBridge() && !current.isBridge()) return current;
+        Class<?> cr = current.getReturnType();
+        Class<?> nr = candidate.getReturnType();
+        if (cr.isAssignableFrom(nr) && cr != nr) return candidate;
+        return current;
+    }
+
     public static Method findPublicMethodForTypes(Class<?> clazz, String name, ValType[] argTypes, boolean isStatic) {
         if (clazz == null || !Modifier.isPublic(clazz.getModifiers())) return null;
         int arity = argTypes == null ? 0 : argTypes.length;
@@ -1213,8 +1223,14 @@ public final class Interop {
                 continue;
             }
             if (m.getParameterCount() != arity) continue;
-            candidateCount++;
-            singleCandidate = m;
+            if (singleCandidate == null) {
+                singleCandidate = m;
+                candidateCount = 1;
+            } else if (Arrays.equals(singleCandidate.getParameterTypes(), m.getParameterTypes())) {
+                singleCandidate = pickPreferredCovariantMethod(singleCandidate, m);
+            } else {
+                candidateCount++;
+            }
             int s = staticMatchScore(m.getParameterTypes(), argTypes);
             if (s >= 0) {
                 if (s < bestScore) {
@@ -1222,7 +1238,11 @@ public final class Interop {
                     best = m;
                     ambiguous = false;
                 } else if (s == bestScore) {
-                    ambiguous = true;
+                    if (best != null && Arrays.equals(best.getParameterTypes(), m.getParameterTypes())) {
+                        best = pickPreferredCovariantMethod(best, m);
+                    } else {
+                        ambiguous = true;
+                    }
                 }
             }
         }
@@ -1580,12 +1600,24 @@ public final class Interop {
             if (Modifier.isStatic(m.getModifiers()) != isStatic) continue;
             if (m.getParameterCount() != arity) continue;
             if (!matchesParamTags(m.getParameterTypes(), paramTags)) continue;
-            matchCount++;
-            singleMatch = m;
+            if (singleMatch == null) {
+                singleMatch = m;
+                matchCount = 1;
+            } else if (Arrays.equals(singleMatch.getParameterTypes(), m.getParameterTypes())) {
+                singleMatch = pickPreferredCovariantMethod(singleMatch, m);
+            } else {
+                matchCount++;
+            }
             int s = staticMatchScore(m.getParameterTypes(), argTypes);
             if (s >= 0) {
                 if (s < bestScore) { bestScore = s; best = m; ambiguous = false; }
-                else if (s == bestScore) ambiguous = true;
+                else if (s == bestScore) {
+                    if (best != null && Arrays.equals(best.getParameterTypes(), m.getParameterTypes())) {
+                        best = pickPreferredCovariantMethod(best, m);
+                    } else {
+                        ambiguous = true;
+                    }
+                }
             }
         }
         if (matchCount == 1 && singleMatch != null && !singleMatch.isVarArgs()

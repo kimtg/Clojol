@@ -201,6 +201,7 @@ public final class BytecodeJIT {
     private static final int INVOKESTATIC = 0xb8;
     private static final int INVOKEINTERFACE = 0xb9;
     private static final int NEW = 0xbb;
+    private static final int NEWARRAY = 0xbc;
     private static final int ANEWARRAY = 0xbd;
     private static final int ARRAYLENGTH = 0xbe;
     private static final int ATHROW = 0xbf;
@@ -3299,6 +3300,11 @@ public final class BytecodeJIT {
             code.write(idx & 0xff);
         }
 
+        void newarray(int atype) {
+            code.write(NEWARRAY);
+            code.write(atype);
+        }
+
         void checkcast(String internalName) {
             int idx = ce.cp.addClass(internalName);
             code.write(CHECKCAST);
@@ -3934,15 +3940,72 @@ public final class BytecodeJIT {
             }
             if (n instanceof StaticMethodNode sm) {
                 Method m = resolvedStaticMethod(sm);
-                if (m != null && m.getReturnType() == void.class) {
+                if (m != null) {
                     emitResolvedStaticCallRaw(sm, m);
+                    int rw = slotWidth(m.getReturnType());
+                    if (rw == 1) pop();
+                    else if (rw == 2) pop2();
                     return false;
                 }
             }
             if (n instanceof InstanceMethodNode im && analysis != null) {
                 Method m = analysis.resolvedMethods.get(im);
-                if (m != null && m.getReturnType() == void.class) {
+                if (m != null) {
                     emitResolvedInstanceCallRaw(im, m);
+                    int rw = slotWidth(m.getReturnType());
+                    if (rw == 1) pop();
+                    else if (rw == 2) pop2();
+                    return false;
+                }
+            }
+            if (n instanceof AsetNode a) {
+                Class<?> arrCls = arrayClassOf(a.arr);
+                if (arrCls == long[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitLong(a.val)) return true;
+                    lastore();
+                    return false;
+                }
+                if (arrCls == int[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitLong(a.val)) return true;
+                    l2i(); iastore();
+                    return false;
+                }
+                if (arrCls == double[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitDouble(a.val)) return true;
+                    dastore();
+                    return false;
+                }
+                if (arrCls == short[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitLong(a.val)) return true;
+                    l2i(); i2s(); sastore();
+                    return false;
+                }
+                if (arrCls == byte[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitLong(a.val)) return true;
+                    l2i(); i2b(); bastore();
+                    return false;
+                }
+                if (arrCls == float[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitDouble(a.val)) return true;
+                    d2f(); fastore();
+                    return false;
+                }
+                if (arrCls == boolean[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    if (emitBoolean(a.val)) return true;
+                    bastore();
+                    return false;
+                }
+                if (arrCls == char[].class) {
+                    emitArrayAndIndex(a.arr, arrCls, a.idx);
+                    emitJavaArg(a.val, char.class);
+                    castore();
                     return false;
                 }
             }
@@ -4128,18 +4191,22 @@ public final class BytecodeJIT {
                     int primRes = tryEmitPrimCall(lc.a, ValType.LONG);
                     if (primRes != 0) return primRes == 2;
                 }
+                if (tryEmitUnboxedChar(lc.a)) {
+                    i2l();
+                    return false;
+                }
                 if (emitBoxed(lc.a)) return true;
                 invokestatic("cljl/Numbers", lc.unchecked ? "uncheckedLong" : "longCast", "(Ljava/lang/Object;)J", 1, 2);
                 return false;
             }
-            if (node instanceof Add2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof Add2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 if (uncheckedLongArith) ladd();
                 else invokestatic("java/lang/Math", "addExact", "(JJ)J", 4, 2);
                 return false;
             }
-            if (node instanceof Sub2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof Sub2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (!uncheckedLongArith && a.a instanceof LocalNode ln && nonNegativeLong.contains(ln.slot)
                         && a.b instanceof ConstNode cn && cn.isLong && cn.longVal >= 0L) {
                     loadLogicalSlot(ln.slot);
@@ -4153,14 +4220,14 @@ public final class BytecodeJIT {
                 else invokestatic("java/lang/Math", "subtractExact", "(JJ)J", 4, 2);
                 return false;
             }
-            if (node instanceof Mul2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof Mul2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 if (uncheckedLongArith) lmul();
                 else invokestatic("java/lang/Math", "multiplyExact", "(JJ)J", 4, 2);
                 return false;
             }
-            if (node instanceof IncNode a && typeOf(a.a) == ValType.LONG) {
+            if (node instanceof IncNode a && TypeAnalyzer.isIntLike(typeOf(a.a))) {
                 if (uncheckedLongArith) {
                     if (emitLong(a.a)) return true;
                     ldcLong(1L);
@@ -4184,7 +4251,7 @@ public final class BytecodeJIT {
                 invokestatic("cljl/Numbers", "incExact", "(J)J", 2, 2);
                 return false;
             }
-            if (node instanceof DecNode a && typeOf(a.a) == ValType.LONG) {
+            if (node instanceof DecNode a && TypeAnalyzer.isIntLike(typeOf(a.a))) {
                 if (uncheckedLongArith) {
                     if (emitLong(a.a)) return true;
                     ldcLong(1L);
@@ -4208,60 +4275,60 @@ public final class BytecodeJIT {
                 invokestatic("cljl/Numbers", "decExact", "(J)J", 2, 2);
                 return false;
             }
-            if (node instanceof NegateNode a && typeOf(a.a) == ValType.LONG) {
+            if (node instanceof NegateNode a && TypeAnalyzer.isIntLike(typeOf(a.a))) {
                 if (emitLong(a.a)) return true;
                 invokestatic("java/lang/Math", "negateExact", "(J)J", 2, 2);
                 return false;
             }
-            if (node instanceof Rem2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof Rem2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 lrem();
                 return false;
             }
-            if (node instanceof Mod2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof Mod2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 invokestatic("java/lang/Math", "floorMod", "(JJ)J", 4, 2);
                 return false;
             }
-            if (node instanceof Quot2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof Quot2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 ldiv();
                 return false;
             }
-            if (node instanceof UncheckedAdd2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof UncheckedAdd2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 ladd();
                 return false;
             }
-            if (node instanceof UncheckedSub2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof UncheckedSub2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 lsub();
                 return false;
             }
-            if (node instanceof UncheckedMul2Node a && typeOf(a.a) == ValType.LONG && typeOf(a.b) == ValType.LONG) {
+            if (node instanceof UncheckedMul2Node a && TypeAnalyzer.isIntLike(typeOf(a.a)) && TypeAnalyzer.isIntLike(typeOf(a.b))) {
                 if (emitLong(a.a)) return true;
                 if (emitLong(a.b)) return true;
                 lmul();
                 return false;
             }
-            if (node instanceof UncheckedIncNode a && typeOf(a.a) == ValType.LONG) {
+            if (node instanceof UncheckedIncNode a && TypeAnalyzer.isIntLike(typeOf(a.a))) {
                 if (emitLong(a.a)) return true;
                 ldcLong(1L);
                 ladd();
                 return false;
             }
-            if (node instanceof UncheckedDecNode a && typeOf(a.a) == ValType.LONG) {
+            if (node instanceof UncheckedDecNode a && TypeAnalyzer.isIntLike(typeOf(a.a))) {
                 if (emitLong(a.a)) return true;
                 ldcLong(1L);
                 lsub();
                 return false;
             }
-            if (node instanceof UncheckedNegateNode a && typeOf(a.a) == ValType.LONG) {
+            if (node instanceof UncheckedNegateNode a && TypeAnalyzer.isIntLike(typeOf(a.a))) {
                 if (emitLong(a.a)) return true;
                 lneg();
                 return false;
@@ -4508,11 +4575,23 @@ public final class BytecodeJIT {
             int primLongRes = tryEmitPrimCall(node, ValType.LONG);
             if (primLongRes != 0) return primLongRes == 2;
 
-            if (node instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
-                    && ("int".equals(vc.v.sym.name) || "unchecked-int".equals(vc.v.sym.name))) {
-                emitUnboxedIntCast(vc);
-                i2l();
-                return false;
+            if (node instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS) {
+                String vn = vc.v.sym.name;
+                if ("int".equals(vn) || "unchecked-int".equals(vn)) {
+                    emitUnboxedIntCast(vc);
+                    i2l();
+                    return false;
+                }
+                if ("short".equals(vn) || "unchecked-short".equals(vn)) {
+                    emitUnboxedNarrowIntSubCast(vc, short.class);
+                    i2l();
+                    return false;
+                }
+                if ("byte".equals(vn) || "unchecked-byte".equals(vn)) {
+                    emitUnboxedNarrowIntSubCast(vc, byte.class);
+                    i2l();
+                    return false;
+                }
             }
 
             if (emitBoxedImpl(node)) return true;
@@ -6244,31 +6323,87 @@ public final class BytecodeJIT {
             return words;
         }
 
+        private boolean isKnownIntRange(Node n) {
+            if (n instanceof ConstNode cn && cn.isLong
+                    && cn.longVal >= Integer.MIN_VALUE && cn.longVal <= Integer.MAX_VALUE) {
+                return true;
+            }
+            if (n instanceof BitOp2Node b) {
+                if (b.op == BitOp.AND) {
+                    if (b.a instanceof ConstNode cn && cn.isLong
+                            && cn.longVal >= 0L && cn.longVal <= Integer.MAX_VALUE) {
+                        return true;
+                    }
+                    if (b.b instanceof ConstNode cn && cn.isLong
+                            && cn.longVal >= 0L && cn.longVal <= Integer.MAX_VALUE) {
+                        return true;
+                    }
+                } else if (b.op == BitOp.USHR) {
+                    if (b.b instanceof ConstNode cn && cn.isLong
+                            && (cn.longVal & 63L) >= 33L) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean tryEmitUnboxedChar(Node n) {
+            if (n instanceof InstanceMethodNode im && analysis != null) {
+                Method m = analysis.resolvedMethods.get(im);
+                if (m != null && m.getReturnType() == char.class) {
+                    emitResolvedInstanceCallRaw(im, m);
+                    return true;
+                }
+            }
+            if (n instanceof StaticMethodNode sm) {
+                Method m = resolvedStaticMethod(sm);
+                if (m != null && m.getReturnType() == char.class) {
+                    emitResolvedStaticCallRaw(sm, m);
+                    return true;
+                }
+            }
+            if (n instanceof InstanceFieldNode inf && analysis != null) {
+                Field f = analysis.resolvedFields.get(inf);
+                if (f != null && f.getType() == char.class) {
+                    emitResolvedInstanceFieldRaw(inf, f);
+                    return true;
+                }
+            }
+            if (n instanceof StaticFieldNode sf && analysis != null) {
+                Field f = analysis.resolvedFields.get(sf);
+                if (f != null && f.getType() == char.class) {
+                    emitResolvedStaticFieldRaw(f);
+                    return true;
+                }
+            }
+            if (n instanceof AgetNode a && arrayClassOf(a.arr) == char[].class) {
+                emitArrayAndIndex(a.arr, char[].class, a.idx);
+                caload();
+                return true;
+            }
+            return false;
+        }
+
         private void emitUnboxedIntCast(VarCall1Node vc) {
+            if (tryEmitUnboxedChar(vc.a)) return;
             boolean checked = "int".equals(vc.v.sym.name);
-            int stackAtBranch = curStack;
-            getstatic("cljl/Core", "coreRedefined", "Z", 1);
-            Label slowLbl = new Label(), doneLbl = new Label();
-            ifne(slowLbl);
             if (typeOf(vc.a) == ValType.LONG) {
                 if (vc.a instanceof ConstNode cn && cn.isLong
                         && cn.longVal >= Integer.MIN_VALUE && cn.longVal <= Integer.MAX_VALUE) {
                     iconst((int) cn.longVal);
                 } else {
                     emitLong(vc.a);
-                    if (checked) invokestatic("cljl/Numbers", "intCast", "(J)I", 2, 1);
-                    else l2i();
+                    if (!checked || isKnownIntRange(vc.a)) {
+                        l2i();
+                    } else {
+                        invokestatic("cljl/Numbers", "intCast", "(J)I", 2, 1);
+                    }
                 }
             } else {
                 emitBoxed(vc.a);
                 invokestatic("cljl/Numbers", checked ? "intCast" : "uncheckedInt", "(Ljava/lang/Object;)I", 1, 1);
             }
-            gotoLabel(doneLbl);
-            curStack = stackAtBranch;
-            markLabel(slowLbl);
-            emitBoxed(vc);
-            invokestatic("cljl/Numbers", "intCast", "(Ljava/lang/Object;)I", 1, 1);
-            markLabel(doneLbl);
         }
 
         private void emitUnboxedNarrowIntSubCast(VarCall1Node vc, Class<?> pt) {
@@ -6284,11 +6419,26 @@ public final class BytecodeJIT {
                 default -> null;
             };
             String desc = pt == short.class ? "S" : (pt == byte.class ? "B" : "C");
-            int stackAtBranch = curStack;
-            getstatic("cljl/Core", "coreRedefined", "Z", 1);
-            Label slowLbl = new Label(), doneLbl = new Label();
-            ifne(slowLbl);
+            if (pt == char.class && vc.a instanceof ConstNode cn && cn.val instanceof Character c) {
+                iconst((int) c);
+                return;
+            }
             if (typeOf(vc.a) == ValType.LONG) {
+                if (vc.a instanceof ConstNode cn && cn.isLong) {
+                    long v = cn.longVal;
+                    if (pt == short.class && v >= Short.MIN_VALUE && v <= Short.MAX_VALUE) {
+                        iconst((short) v);
+                        return;
+                    }
+                    if (pt == byte.class && v >= Byte.MIN_VALUE && v <= Byte.MAX_VALUE) {
+                        iconst((byte) v);
+                        return;
+                    }
+                    if (pt == char.class && v >= Character.MIN_VALUE && v <= Character.MAX_VALUE) {
+                        iconst((char) v);
+                        return;
+                    }
+                }
                 emitLong(vc.a);
                 if (checked) {
                     invokestatic("cljl/Numbers", castMethod, "(J)" + desc, 2, 1);
@@ -6302,20 +6452,10 @@ public final class BytecodeJIT {
                 emitBoxed(vc.a);
                 invokestatic("cljl/Numbers", castMethod, "(Ljava/lang/Object;)" + desc, 1, 1);
             }
-            gotoLabel(doneLbl);
-            curStack = stackAtBranch;
-            markLabel(slowLbl);
-            emitBoxed(vc);
-            invokestatic("cljl/Numbers", pt == short.class ? "shortCast" : (pt == byte.class ? "byteCast" : "charCast"), "(Ljava/lang/Object;)" + desc, 1, 1);
-            markLabel(doneLbl);
         }
 
         private void emitUnboxedFloatCast(VarCall1Node vc) {
             boolean checked = "float".equals(vc.v.sym.name);
-            int stackAtBranch = curStack;
-            getstatic("cljl/Core", "coreRedefined", "Z", 1);
-            Label slowLbl = new Label(), doneLbl = new Label();
-            ifne(slowLbl);
             ValType at = typeOf(vc.a);
             if (at == ValType.DOUBLE || at == ValType.LONG) {
                 emitDouble(vc.a);
@@ -6325,12 +6465,6 @@ public final class BytecodeJIT {
                 emitBoxed(vc.a);
                 invokestatic("cljl/Numbers", checked ? "floatCast" : "uncheckedFloat", "(Ljava/lang/Object;)F", 1, 1);
             }
-            gotoLabel(doneLbl);
-            curStack = stackAtBranch;
-            markLabel(slowLbl);
-            emitBoxed(vc);
-            invokestatic("cljl/Numbers", "floatCast", "(Ljava/lang/Object;)F", 1, 1);
-            markLabel(doneLbl);
         }
 
         private int emitJavaArg(Node arg, Class<?> pt) {
@@ -6389,7 +6523,7 @@ public final class BytecodeJIT {
                 } else if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
                         && ("char".equals(vc.v.sym.name) || "unchecked-char".equals(vc.v.sym.name))) {
                     emitUnboxedNarrowIntSubCast(vc, char.class);
-                } else {
+                } else if (!tryEmitUnboxedChar(arg)) {
                     emitBoxed(arg);
                     invokestatic("cljl/BytecodeJIT", "toChar", "(Ljava/lang/Object;)C", 1, 1);
                 }
@@ -6738,6 +6872,31 @@ public final class BytecodeJIT {
                 return false;
             }
             if (node instanceof VarCall1Node c) {
+                if (c.v != null && c.v.ns == RT.CLOJURE_NS && TypeAnalyzer.isIntLike(typeOf(c.a))) {
+                    int atype = switch (c.v.sym.name) {
+                        case "boolean-array" -> 4;
+                        case "char-array" -> 5;
+                        case "float-array" -> 6;
+                        case "double-array" -> 7;
+                        case "byte-array" -> 8;
+                        case "short-array" -> 9;
+                        case "int-array" -> 10;
+                        case "long-array" -> 11;
+                        case "object-array" -> -1;
+                        default -> 0;
+                    };
+                    if (atype != 0) {
+                        if (c.a instanceof ConstNode cn && cn.isLong && cn.longVal >= 0 && cn.longVal <= Integer.MAX_VALUE) {
+                            iconst((int) cn.longVal);
+                        } else {
+                            if (emitLong(c.a)) return true;
+                            invokestatic("cljl/Numbers", "intCast", "(J)I", 2, 1);
+                        }
+                        if (atype == -1) anewarray("java/lang/Object");
+                        else newarray(atype);
+                        return false;
+                    }
+                }
                 if (isKnownCljlFnVar(c.v)) {
                     emitVarFn(c.v);
                     emitBoxed(c.a);
