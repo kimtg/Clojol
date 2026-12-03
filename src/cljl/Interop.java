@@ -1,5 +1,8 @@
 package cljl;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,10 +23,21 @@ public final class Interop {
     private static final class CacheEntry<T> {
         final Class<?>[] argTypes;
         final T target;
+        final Class<?>[] paramTypes;
+        final boolean isVarArgs;
+        final boolean needsCoercion;
+        final boolean needsBoxResult;
+        final MethodHandle genericHandle;
 
-        CacheEntry(Class<?>[] argTypes, T target) {
+        CacheEntry(Class<?>[] argTypes, T target, Class<?>[] paramTypes, boolean isVarArgs,
+                   boolean needsCoercion, boolean needsBoxResult, MethodHandle genericHandle) {
             this.argTypes = argTypes;
             this.target = target;
+            this.paramTypes = paramTypes;
+            this.isVarArgs = isVarArgs;
+            this.needsCoercion = needsCoercion;
+            this.needsBoxResult = needsBoxResult;
+            this.genericHandle = genericHandle;
         }
 
         boolean matches(Object[] args) {
@@ -40,20 +54,43 @@ public final class Interop {
             }
             return true;
         }
+
+        boolean matches0() {
+            return argTypes.length == 0;
+        }
+
+        boolean matches1(Object a0) {
+            if (argTypes.length != 1) return false;
+            Class<?> e0 = argTypes[0];
+            return a0 == null ? e0 == Void.class : a0.getClass() == e0;
+        }
+
+        boolean matches2(Object a0, Object a1) {
+            if (argTypes.length != 2) return false;
+            Class<?> e0 = argTypes[0];
+            Class<?> e1 = argTypes[1];
+            return (a0 == null ? e0 == Void.class : a0.getClass() == e0)
+                    && (a1 == null ? e1 == Void.class : a1.getClass() == e1);
+        }
     }
 
     private static final class ClassCache {
+        final boolean isConcurrency;
         final ConcurrentHashMap<String, CacheEntry<Method>[]> instanceMethods = new ConcurrentHashMap<>(16);
         final ConcurrentHashMap<String, CacheEntry<Method>[]> staticMethods = new ConcurrentHashMap<>(8);
         final ConcurrentHashMap<String, Field> instanceFields = new ConcurrentHashMap<>(8);
         final ConcurrentHashMap<String, Field> staticFields = new ConcurrentHashMap<>(8);
         volatile CacheEntry<Constructor<?>>[] ctors;
+
+        ClassCache(boolean isConcurrency) {
+            this.isConcurrency = isConcurrency;
+        }
     }
 
     private static final ClassValue<ClassCache> CLASS_INFO = new ClassValue<>() {
         @Override
         protected ClassCache computeValue(Class<?> type) {
-            return new ClassCache();
+            return new ClassCache(isConcurrencyClass(type));
         }
     };
 
@@ -447,12 +484,93 @@ public final class Interop {
         return types;
     }
 
-    private static <T> T lookupEntry(CacheEntry<T>[] entries, Object[] args) {
+    private static <T> CacheEntry<T> lookupEntry(CacheEntry<T>[] entries, Object[] args) {
         if (entries == null) return null;
         for (CacheEntry<T> e : entries) {
-            if (e.matches(args)) return e.target;
+            if (e.matches(args)) return e;
         }
         return null;
+    }
+
+    private static boolean computeNeedsCoercion(Class<?>[] pts, boolean varArgs) {
+        if (varArgs) return true;
+        for (Class<?> p : pts) {
+            if (p.isPrimitive()
+                    || p == Integer.class || p == Long.class || p == Double.class
+                    || p == Float.class || p == Short.class || p == Byte.class
+                    || p == Character.class || p == Boolean.class
+                    || p == PersistentHashMap.class || p == Comparator.class
+                    || isFunctionalInterface(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean computeNeedsBoxResult(Class<?> ret) {
+        if (ret == void.class || ret == Void.class || ret == long.class || ret == Long.class
+                || ret == double.class || ret == Double.class || ret == boolean.class
+                || ret == Boolean.class || ret == char.class || ret == Character.class
+                || ret == String.class) {
+            return false;
+        }
+        if (ret == int.class || ret == Integer.class || ret == short.class || ret == Short.class
+                || ret == byte.class || ret == Byte.class || ret == float.class || ret == Float.class
+                || ret == Object.class || ret == Number.class) {
+            return true;
+        }
+        if (Modifier.isFinal(ret.getModifiers()) && !Number.class.isAssignableFrom(ret)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static MethodHandle unreflectMethodGeneric(Method m, boolean isStatic) {
+        if (m.isVarArgs() || m.getParameterCount() > 3) return null;
+        try {
+            MethodHandle mh;
+            try {
+                mh = MethodHandles.publicLookup().unreflect(m);
+            } catch (IllegalAccessException e) {
+                mh = MethodHandles.lookup().unreflect(m);
+            }
+            int totalArity = isStatic ? m.getParameterCount() : (1 + m.getParameterCount());
+            return mh.asType(MethodType.genericMethodType(totalArity));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static MethodHandle unreflectCtorGeneric(Constructor<?> c) {
+        if (c.isVarArgs() || c.getParameterCount() > 3) return null;
+        try {
+            MethodHandle mh;
+            try {
+                mh = MethodHandles.publicLookup().unreflectConstructor(c);
+            } catch (IllegalAccessException e) {
+                mh = MethodHandles.lookup().unreflectConstructor(c);
+            }
+            return mh.asType(MethodType.genericMethodType(c.getParameterCount()));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static CacheEntry<Method> makeMethodEntry(Class<?>[] sig, Method m, boolean isStatic) {
+        Class<?>[] pts = m.getParameterTypes();
+        boolean va = m.isVarArgs();
+        boolean nc = computeNeedsCoercion(pts, va);
+        boolean nb = computeNeedsBoxResult(m.getReturnType());
+        MethodHandle mh = unreflectMethodGeneric(m, isStatic);
+        return new CacheEntry<>(sig, m, pts, va, nc, nb, mh);
+    }
+
+    private static CacheEntry<Constructor<?>> makeCtorEntry(Class<?>[] sig, Constructor<?> c) {
+        Class<?>[] pts = c.getParameterTypes();
+        boolean va = c.isVarArgs();
+        boolean nc = computeNeedsCoercion(pts, va);
+        MethodHandle mh = unreflectCtorGeneric(c);
+        return new CacheEntry<>(sig, c, pts, va, nc, false, mh);
     }
 
     @SuppressWarnings("unchecked")
@@ -501,13 +619,14 @@ public final class Interop {
 
     public static Object invokeConstructor(Class<?> clazz, Object[] args) {
         clazz = concreteClass(clazz);
-        if (isConcurrencyClass(clazz)) Atom.markMultiThreaded();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
         try {
             int arity = args == null ? 0 : args.length;
-            ClassCache cc = CLASS_INFO.get(clazz);
-            Constructor<?> best = lookupEntry(cc.ctors, args);
-            if (best == null) {
+            CacheEntry<Constructor<?>> entry = lookupEntry(cc.ctors, args);
+            if (entry == null) {
                 Constructor<?>[] ctors = clazz.getConstructors();
+                Constructor<?> best = null;
                 int bestScore = Integer.MAX_VALUE;
                 for (Constructor<?> c : ctors) {
                     int score = matchScore(c.getParameterTypes(), c.isVarArgs(), args);
@@ -523,14 +642,43 @@ public final class Interop {
                 if (!Modifier.isPublic(best.getModifiers()) || !isAccessibleFromHere(clazz)) {
                     try { best.setAccessible(true); } catch (Exception ignored) {}
                 }
+                final Constructor<?> resolved = best;
+                final Class<?>[] sig = captureArgTypes(args);
                 synchronized (cc) {
-                    if (lookupEntry(cc.ctors, args) == null) {
-                        cc.ctors = appendEntry(cc.ctors, new CacheEntry<>(captureArgTypes(args), best));
+                    entry = lookupEntry(cc.ctors, args);
+                    if (entry == null) {
+                        entry = makeCtorEntry(sig, resolved);
+                        cc.ctors = appendEntry(cc.ctors, entry);
                     }
                 }
             }
-            Object[] coerced = coerceArgs(best.getParameterTypes(), best.isVarArgs(), args);
-            return best.newInstance(coerced);
+            MethodHandle mh = entry.genericHandle;
+            if (mh != null && !entry.isVarArgs) {
+                try {
+                    if (!entry.needsCoercion) {
+                        return switch (arity) {
+                            case 0 -> mh.invokeExact();
+                            case 1 -> mh.invokeExact(args[0]);
+                            case 2 -> mh.invokeExact(args[0], args[1]);
+                            case 3 -> mh.invokeExact(args[0], args[1], args[2]);
+                            default -> throw new AssertionError();
+                        };
+                    } else {
+                        Class<?>[] pts = entry.paramTypes;
+                        return switch (arity) {
+                            case 0 -> mh.invokeExact();
+                            case 1 -> mh.invokeExact(coerceArg(pts[0], args[0]));
+                            case 2 -> mh.invokeExact(coerceArg(pts[0], args[0]), coerceArg(pts[1], args[1]));
+                            case 3 -> mh.invokeExact(coerceArg(pts[0], args[0]), coerceArg(pts[1], args[1]), coerceArg(pts[2], args[2]));
+                            default -> throw new AssertionError();
+                        };
+                    }
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            Object[] coerced = entry.needsCoercion ? coerceArgs(entry.paramTypes, entry.isVarArgs, args) : args;
+            return entry.target.newInstance(coerced);
         } catch (InvocationTargetException e) {
             throw RT.sneakyThrow(e.getTargetException());
         } catch (ReflectiveOperationException e) {
@@ -600,27 +748,26 @@ public final class Interop {
                 }
             }
         }
-        if (isConcurrencyClass(clazz)) Atom.markMultiThreaded();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
         try {
             int arity = args == null ? 0 : args.length;
-            Method best = findBestMethod(clazz, methodName, args, true);
+            CacheEntry<Method> best = findBestMethodEntry(clazz, methodName, args, true);
             if (best == null) {
-                Method classMethod = findBestMethod(Class.class, methodName, args, false);
+                CacheEntry<Method> classMethod = findBestMethodEntry(Class.class, methodName, args, false);
                 if (classMethod != null) {
-                    Object[] coerced = coerceArgs(classMethod.getParameterTypes(), classMethod.isVarArgs(), args);
-                    return boxResult(classMethod.invoke(clazz, coerced));
+                    return invokeInstanceEntry(clazz, classMethod, args);
                 }
                 if (arity == 0 && hasStaticField(clazz, methodName)) {
                     return getStaticField(clazz, methodName);
                 }
                 throw new IllegalArgumentException("No matching method " + methodName + " found taking " + arity + " args for " + clazz.getName());
             }
-            Object[] coerced = coerceArgs(best.getParameterTypes(), best.isVarArgs(), args);
-            return boxResult(best.invoke(null, coerced));
+            return invokeStaticEntry(best, args);
         } catch (InvocationTargetException e) {
             throw RT.sneakyThrow(e.getTargetException());
-        } catch (ReflectiveOperationException e) {
-            throw RT.sneakyThrow(e);
+        } catch (Throwable t) {
+            throw RT.sneakyThrow(t);
         }
     }
 
@@ -631,9 +778,9 @@ public final class Interop {
             if (phm.containsKey(kw)) return phm.valAt(kw);
         }
         Class<?> clazz = target.getClass();
-        if (isConcurrencyClass(clazz)) Atom.markMultiThreaded();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
         try {
-            ClassCache cc = CLASS_INFO.get(clazz);
             Field f = cc.instanceFields.get(fieldName);
             if (f == null) {
                 f = findField(clazz, fieldName);
@@ -655,11 +802,16 @@ public final class Interop {
     public static Object setInstanceField(Object target, String fieldName, Object val) {
         if (target == null) throw new NullPointerException("Cannot set field " + fieldName + " on nil");
         Class<?> clazz = target.getClass();
-        if (isConcurrencyClass(clazz)) Atom.markMultiThreaded();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
         try {
-            Field f = findField(clazz, fieldName);
-            if (f == null) throw new IllegalArgumentException("No such field " + fieldName + " on " + clazz.getName());
-            setFieldAccessibleSafe(f);
+            Field f = cc.instanceFields.get(fieldName);
+            if (f == null) {
+                f = findField(clazz, fieldName);
+                if (f == null) throw new IllegalArgumentException("No such field " + fieldName + " on " + clazz.getName());
+                setFieldAccessibleSafe(f);
+                cc.instanceFields.putIfAbsent(fieldName, f);
+            }
             Object coerced = coerceArg(f.getType(), val);
             f.set(target, coerced);
             return val;
@@ -721,45 +873,208 @@ public final class Interop {
         return sb.toString();
     }
 
+    private static Object invokeStaticEntry(CacheEntry<Method> e, Object[] args) throws Throwable {
+        MethodHandle mh = e.genericHandle;
+        if (mh != null && !e.isVarArgs) {
+            int n = args == null ? 0 : args.length;
+            Object res;
+            if (!e.needsCoercion) {
+                res = switch (n) {
+                    case 0 -> mh.invokeExact();
+                    case 1 -> mh.invokeExact(args[0]);
+                    case 2 -> mh.invokeExact(args[0], args[1]);
+                    case 3 -> mh.invokeExact(args[0], args[1], args[2]);
+                    default -> throw new AssertionError();
+                };
+            } else {
+                Class<?>[] pts = e.paramTypes;
+                res = switch (n) {
+                    case 0 -> mh.invokeExact();
+                    case 1 -> mh.invokeExact(coerceArg(pts[0], args[0]));
+                    case 2 -> mh.invokeExact(coerceArg(pts[0], args[0]), coerceArg(pts[1], args[1]));
+                    case 3 -> mh.invokeExact(coerceArg(pts[0], args[0]), coerceArg(pts[1], args[1]), coerceArg(pts[2], args[2]));
+                    default -> throw new AssertionError();
+                };
+            }
+            return e.needsBoxResult ? boxResult(res) : res;
+        }
+        Object[] callArgs = e.needsCoercion ? coerceArgs(e.paramTypes, e.isVarArgs, args) : args;
+        Object res = e.target.invoke(null, callArgs);
+        return e.needsBoxResult ? boxResult(res) : res;
+    }
+
+    private static Object invokeInstanceEntry(Object target, CacheEntry<Method> e, Object[] args) throws Throwable {
+        MethodHandle mh = e.genericHandle;
+        if (mh != null && !e.isVarArgs) {
+            int n = args == null ? 0 : args.length;
+            Object res;
+            if (!e.needsCoercion) {
+                res = switch (n) {
+                    case 0 -> mh.invokeExact(target);
+                    case 1 -> mh.invokeExact(target, args[0]);
+                    case 2 -> mh.invokeExact(target, args[0], args[1]);
+                    case 3 -> mh.invokeExact(target, args[0], args[1], args[2]);
+                    default -> throw new AssertionError();
+                };
+            } else {
+                Class<?>[] pts = e.paramTypes;
+                res = switch (n) {
+                    case 0 -> mh.invokeExact(target);
+                    case 1 -> mh.invokeExact(target, coerceArg(pts[0], args[0]));
+                    case 2 -> mh.invokeExact(target, coerceArg(pts[0], args[0]), coerceArg(pts[1], args[1]));
+                    case 3 -> mh.invokeExact(target, coerceArg(pts[0], args[0]), coerceArg(pts[1], args[1]), coerceArg(pts[2], args[2]));
+                    default -> throw new AssertionError();
+                };
+            }
+            return e.needsBoxResult ? boxResult(res) : res;
+        }
+        Object[] callArgs = e.needsCoercion ? coerceArgs(e.paramTypes, e.isVarArgs, args) : args;
+        Object res = e.target.invoke(target, callArgs);
+        return e.needsBoxResult ? boxResult(res) : res;
+    }
+
+    public static Object invokeInstanceMethod0(Object target, String methodName) {
+        if (target == null) {
+            throw new NullPointerException("Cannot call method " + methodName + " on nil");
+        }
+        if (target instanceof Class<?>) {
+            return invokeInstanceMethod(target, methodName, Fn.EMPTY_ARGS);
+        }
+        Class<?> clazz = target.getClass();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
+        CacheEntry<Method>[] entries = cc.instanceMethods.get(methodName);
+        if (entries != null) {
+            for (CacheEntry<Method> e : entries) {
+                if (e.matches0()) {
+                    MethodHandle mh = e.genericHandle;
+                    if (mh != null) {
+                        try {
+                            Object res = mh.invokeExact(target);
+                            return e.needsBoxResult ? boxResult(res) : res;
+                        } catch (Throwable t) {
+                            throw RT.sneakyThrow(t);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        return invokeInstanceMethod(target, methodName, Fn.EMPTY_ARGS);
+    }
+
+    public static Object invokeInstanceMethod1(Object target, String methodName, Object a0) {
+        if (target == null) {
+            throw new NullPointerException("Cannot call method " + methodName + " on nil");
+        }
+        if (target instanceof Class<?>) {
+            return invokeInstanceMethod(target, methodName, new Object[]{a0});
+        }
+        Class<?> clazz = target.getClass();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
+        CacheEntry<Method>[] entries = cc.instanceMethods.get(methodName);
+        if (entries != null) {
+            for (CacheEntry<Method> e : entries) {
+                if (e.matches1(a0)) {
+                    MethodHandle mh = e.genericHandle;
+                    if (mh != null) {
+                        try {
+                            Object ca0 = e.needsCoercion ? coerceArg(e.paramTypes[0], a0) : a0;
+                            Object res = mh.invokeExact(target, ca0);
+                            return e.needsBoxResult ? boxResult(res) : res;
+                        } catch (Throwable t) {
+                            throw RT.sneakyThrow(t);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        return invokeInstanceMethod(target, methodName, new Object[]{a0});
+    }
+
+    public static Object invokeInstanceMethod2(Object target, String methodName, Object a0, Object a1) {
+        if (target == null) {
+            throw new NullPointerException("Cannot call method " + methodName + " on nil");
+        }
+        if (target instanceof Class<?>) {
+            return invokeInstanceMethod(target, methodName, new Object[]{a0, a1});
+        }
+        Class<?> clazz = target.getClass();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
+        CacheEntry<Method>[] entries = cc.instanceMethods.get(methodName);
+        if (entries != null) {
+            for (CacheEntry<Method> e : entries) {
+                if (e.matches2(a0, a1)) {
+                    MethodHandle mh = e.genericHandle;
+                    if (mh != null) {
+                        try {
+                            Object res;
+                            if (e.needsCoercion) {
+                                Class<?>[] pts = e.paramTypes;
+                                res = mh.invokeExact(target, coerceArg(pts[0], a0), coerceArg(pts[1], a1));
+                            } else {
+                                res = mh.invokeExact(target, a0, a1);
+                            }
+                            return e.needsBoxResult ? boxResult(res) : res;
+                        } catch (Throwable t) {
+                            throw RT.sneakyThrow(t);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        return invokeInstanceMethod(target, methodName, new Object[]{a0, a1});
+    }
+
     public static Object invokeInstanceMethod(Object target, String methodName, Object[] args) {
         if (target == null) {
             throw new NullPointerException("Cannot call method " + methodName + " on nil");
         }
         if (target instanceof Class<?> clazz) {
-            Method instanceOnClass = findBestMethod(Class.class, methodName, args, false);
-            Method staticOnTarget = findBestMethod(clazz, methodName, args, true);
+            CacheEntry<Method> instanceOnClass = findBestMethodEntry(Class.class, methodName, args, false);
+            CacheEntry<Method> staticOnTarget = findBestMethodEntry(clazz, methodName, args, true);
             if (staticOnTarget != null && instanceOnClass == null) {
                 return invokeStaticMethod(clazz, methodName, args);
             }
         }
         Class<?> clazz = target.getClass();
-        if (isConcurrencyClass(clazz)) Atom.markMultiThreaded();
+        ClassCache cc = CLASS_INFO.get(clazz);
+        if (cc.isConcurrency) Atom.markMultiThreaded();
         try {
             int arity = args == null ? 0 : args.length;
-            Method best = findBestMethod(clazz, methodName, args, false);
+            CacheEntry<Method> best = findBestMethodEntry(clazz, methodName, args, false);
             if (best == null) {
                 if (arity == 0) {
-                    Field f = findField(clazz, methodName);
+                    Field f = cc.instanceFields.get(methodName);
+                    if (f == null) {
+                        f = findField(clazz, methodName);
+                        if (f != null) {
+                            setFieldAccessibleSafe(f);
+                            cc.instanceFields.putIfAbsent(methodName, f);
+                        }
+                    }
                     if (f != null) {
-                        setFieldAccessibleSafe(f);
                         return boxResult(f.get(target));
                     }
                 }
                 throw new IllegalArgumentException("No matching method " + methodName + " found taking " + arity + " args for " + clazz.getName());
             }
-            Object[] coerced = coerceArgs(best.getParameterTypes(), best.isVarArgs(), args);
-            return boxResult(best.invoke(target, coerced));
+            return invokeInstanceEntry(target, best, args);
         } catch (InvocationTargetException e) {
             throw RT.sneakyThrow(e.getTargetException());
-        } catch (ReflectiveOperationException e) {
-            throw RT.sneakyThrow(e);
+        } catch (Throwable t) {
+            throw RT.sneakyThrow(t);
         }
     }
 
-    private static Method findBestMethod(Class<?> clazz, String name, Object[] args, boolean isStatic) {
+    private static CacheEntry<Method> findBestMethodEntry(Class<?> clazz, String name, Object[] args, boolean isStatic) {
         ClassCache cc = CLASS_INFO.get(clazz);
         ConcurrentHashMap<String, CacheEntry<Method>[]> map = isStatic ? cc.staticMethods : cc.instanceMethods;
-        Method cached = lookupEntry(map.get(name), args);
+        CacheEntry<Method> cached = lookupEntry(map.get(name), args);
         if (cached != null) {
             return cached;
         }
@@ -775,12 +1090,21 @@ public final class Interop {
             best = setAccessibleSafe(best, clazz);
             final Method resolved = best;
             final Class<?>[] sig = captureArgTypes(args);
+            @SuppressWarnings("unchecked")
+            final CacheEntry<Method>[] holder = new CacheEntry[1];
             map.compute(name, (k, existing) -> {
-                if (lookupEntry(existing, args) != null) return existing;
-                return appendEntry(existing, new CacheEntry<>(sig, resolved));
+                CacheEntry<Method> found = lookupEntry(existing, args);
+                if (found != null) {
+                    holder[0] = found;
+                    return existing;
+                }
+                CacheEntry<Method> created = makeMethodEntry(sig, resolved, isStatic);
+                holder[0] = created;
+                return appendEntry(existing, created);
             });
+            return holder[0];
         }
-        return best;
+        return null;
     }
 
     private static Method findBestMethodExact(Class<?> clazz, String name, Object[] args, boolean isStatic) {
@@ -1028,7 +1352,53 @@ public final class Interop {
             } else if (at.kind == ValType.Kind.REF) {
                 Class<?> ac = at.refClass;
                 if (p == ac) score += 0;
-                else if (p.isAssignableFrom(ac)) score += (p == Object.class ? 3 : 1);
+                else if (ac == Integer.class) {
+                    if (p == int.class) score += 0;
+                    else if (p == long.class || p == Long.class) score += 1;
+                    else if (p == double.class || p == Double.class || p == float.class || p == Float.class
+                            || p == short.class || p == Short.class || p == byte.class || p == Byte.class) score += 2;
+                    else if (p == Number.class || p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Short.class) {
+                    if (p == short.class) score += 0;
+                    else if (p == int.class || p == Integer.class || p == long.class || p == Long.class) score += 1;
+                    else if (p == double.class || p == Double.class || p == float.class || p == Float.class
+                            || p == byte.class || p == Byte.class) score += 2;
+                    else if (p == Number.class || p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Byte.class) {
+                    if (p == byte.class) score += 0;
+                    else if (p == short.class || p == Short.class || p == int.class || p == Integer.class
+                            || p == long.class || p == Long.class) score += 1;
+                    else if (p == double.class || p == Double.class || p == float.class || p == Float.class) score += 2;
+                    else if (p == Number.class || p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Character.class) {
+                    if (p == char.class) score += 0;
+                    else if (p == int.class || p == long.class) score += 1;
+                    else if (p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Float.class) {
+                    if (p == float.class) score += 0;
+                    else if (p == double.class || p == Double.class) score += 1;
+                    else if (p == Number.class || p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Long.class) {
+                    if (p == long.class) score += 0;
+                    else if (p == int.class || p == Integer.class) score += 1;
+                    else if (p == double.class || p == Double.class || p == float.class || p == Float.class) score += 2;
+                    else if (p == Number.class || p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Double.class) {
+                    if (p == double.class) score += 0;
+                    else if (p == float.class || p == Float.class) score += 1;
+                    else if (p == Number.class || p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (ac == Boolean.class) {
+                    if (p == boolean.class) score += 0;
+                    else if (p == Object.class || p.isAssignableFrom(ac)) score += 3;
+                    else return -1;
+                } else if (p.isAssignableFrom(ac)) score += (p == Object.class ? 3 : 1);
                 else if (p == Comparator.class && Fn.class.isAssignableFrom(ac)) score += 1;
                 else if (Fn.class.isAssignableFrom(ac) && isFunctionalInterface(p)) score += 2;
                 else return -1;
@@ -1148,20 +1518,27 @@ public final class Interop {
     public static Object coerceArg(Class<?> param, Object arg) {
         if (arg == null) return null;
         if (param.isInstance(arg)) return arg;
-        if (param == PersistentHashMap.class && arg instanceof IPersistentMap) return PersistentHashMap.fromMap(arg);
-        if (param == Comparator.class && arg instanceof Fn f) return f.asComparator();
-        if (arg instanceof Fn f && isFunctionalInterface(param)) return adaptFnToSam(param, f);
-        if (param == int.class || param == Integer.class) return ((Number) arg).intValue();
-        if (param == long.class || param == Long.class) return ((Number) arg).longValue();
-        if (param == double.class || param == Double.class) return ((Number) arg).doubleValue();
-        if (param == float.class || param == Float.class) return ((Number) arg).floatValue();
-        if (param == short.class || param == Short.class) return ((Number) arg).shortValue();
-        if (param == byte.class || param == Byte.class) return ((Number) arg).byteValue();
+        if (param == int.class) return (arg instanceof Integer) ? arg : Integer.valueOf(((Number) arg).intValue());
+        if (param == Integer.class) return Integer.valueOf(((Number) arg).intValue());
+        if (param == long.class) return (arg instanceof Long) ? arg : Long.valueOf(((Number) arg).longValue());
+        if (param == Long.class) return Long.valueOf(((Number) arg).longValue());
+        if (param == double.class) return (arg instanceof Double) ? arg : Double.valueOf(((Number) arg).doubleValue());
+        if (param == Double.class) return Double.valueOf(((Number) arg).doubleValue());
+        if (param == float.class) return (arg instanceof Float) ? arg : Float.valueOf(((Number) arg).floatValue());
+        if (param == Float.class) return Float.valueOf(((Number) arg).floatValue());
+        if (param == short.class) return (arg instanceof Short) ? arg : Short.valueOf(((Number) arg).shortValue());
+        if (param == Short.class) return Short.valueOf(((Number) arg).shortValue());
+        if (param == byte.class) return (arg instanceof Byte) ? arg : Byte.valueOf(((Number) arg).byteValue());
+        if (param == Byte.class) return Byte.valueOf(((Number) arg).byteValue());
         if (param == char.class || param == Character.class) {
             if (arg instanceof Character c) return c;
             if (arg instanceof Number n) return (char) n.intValue();
         }
-        if (param == boolean.class || param == Boolean.class) return (Boolean) arg;
+        if (param == boolean.class) return (arg instanceof Boolean) ? arg : (Boolean) arg;
+        if (param == Boolean.class) return (Boolean) arg;
+        if (param == PersistentHashMap.class && arg instanceof IPersistentMap) return PersistentHashMap.fromMap(arg);
+        if (param == Comparator.class && arg instanceof Fn f) return f.asComparator();
+        if (arg instanceof Fn f && isFunctionalInterface(param)) return adaptFnToSam(param, f);
         return arg;
     }
 
@@ -1488,44 +1865,151 @@ public final class Interop {
         return new ConstructorValueFn(clazz, paramTags, byArity);
     }
 
+    private static final class MethodSlot {
+        final Method method;
+        final Class<?>[] paramTypes;
+        final boolean isVarArgs;
+        final boolean needsCoercion;
+        final boolean needsBoxResult;
+        final MethodHandle genericHandle;
+
+        MethodSlot(Method method, boolean isStatic) {
+            this.method = method;
+            this.paramTypes = method.getParameterTypes();
+            this.isVarArgs = method.isVarArgs();
+            this.needsCoercion = computeNeedsCoercion(this.paramTypes, this.isVarArgs);
+            this.needsBoxResult = computeNeedsBoxResult(method.getReturnType());
+            this.genericHandle = unreflectMethodGeneric(method, isStatic);
+        }
+    }
+
+    private static final class CtorSlot {
+        final Constructor<?> ctor;
+        final Class<?>[] paramTypes;
+        final boolean isVarArgs;
+        final boolean needsCoercion;
+        final MethodHandle genericHandle;
+
+        CtorSlot(Constructor<?> ctor) {
+            this.ctor = ctor;
+            this.paramTypes = ctor.getParameterTypes();
+            this.isVarArgs = ctor.isVarArgs();
+            this.needsCoercion = computeNeedsCoercion(this.paramTypes, this.isVarArgs);
+            this.genericHandle = unreflectCtorGeneric(ctor);
+        }
+    }
+
     private static final class StaticMethodValueFn extends Fn.NamedFn {
         private final Class<?> clazz;
         private final String methodName;
         private final Class<?>[] paramTags;
-        private final Method[] byArity;
-        private final Method varArgsMethod;
+        private final MethodSlot[] byArity;
+        private final MethodSlot varArgsSlot;
 
         StaticMethodValueFn(Class<?> clazz, String methodName, Class<?>[] paramTags, Method[] byArity) {
             super(clazz.getName() + "/" + methodName);
             this.clazz = clazz;
             this.methodName = methodName;
             this.paramTags = paramTags;
-            this.byArity = byArity;
-            Method va = null;
-            for (Method m : byArity) {
-                if (m != null && m.isVarArgs()) { va = m; break; }
+            this.byArity = new MethodSlot[byArity.length];
+            MethodSlot va = null;
+            for (int i = 0; i < byArity.length; i++) {
+                Method m = byArity[i];
+                if (m != null) {
+                    MethodSlot slot = new MethodSlot(m, true);
+                    this.byArity[i] = slot;
+                    if (va == null && slot.isVarArgs) va = slot;
+                }
             }
-            this.varArgsMethod = va;
+            this.varArgsSlot = va;
         }
 
-        @Override
-        public Object invokeVarargs(Object[] args) {
-            int n = args.length;
-            Method m = (n < byArity.length) ? byArity[n] : null;
-            if (m == null && varArgsMethod != null && n >= varArgsMethod.getParameterCount() - 1) {
-                m = varArgsMethod;
-            }
-            if (m == null) {
-                throw arityError(n);
-            }
-            boolean va = effectiveVarArgs(m.getParameterTypes(), m.isVarArgs(), args);
+        private Object invokeSlot(MethodSlot slot, Object[] args) {
+            boolean va = effectiveVarArgs(slot.paramTypes, slot.isVarArgs, args);
             try {
-                return boxResult(m.invoke(null, coerceArgs(m.getParameterTypes(), va, args)));
+                Object[] callArgs = (slot.needsCoercion || va) ? coerceArgs(slot.paramTypes, va, args) : args;
+                Object res = slot.method.invoke(null, callArgs);
+                return slot.needsBoxResult ? boxResult(res) : res;
             } catch (InvocationTargetException e) {
                 throw RT.sneakyThrow(e.getTargetException());
             } catch (ReflectiveOperationException e) {
                 throw RT.sneakyThrow(e);
             }
+        }
+
+        @Override
+        public Object invoke() {
+            MethodSlot s = byArity.length > 0 ? byArity[0] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object res = s.genericHandle.invokeExact();
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(Fn.EMPTY_ARGS);
+        }
+
+        @Override
+        public Object invoke(Object a0) {
+            MethodSlot s = byArity.length > 1 ? byArity[1] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object res = s.genericHandle.invokeExact(ca0);
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{a0});
+        }
+
+        @Override
+        public Object invoke(Object a0, Object a1) {
+            MethodSlot s = byArity.length > 2 ? byArity[2] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object ca1 = s.needsCoercion ? coerceArg(s.paramTypes[1], a1) : a1;
+                    Object res = s.genericHandle.invokeExact(ca0, ca1);
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{a0, a1});
+        }
+
+        @Override
+        public Object invoke(Object a0, Object a1, Object a2) {
+            MethodSlot s = byArity.length > 3 ? byArity[3] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object ca1 = s.needsCoercion ? coerceArg(s.paramTypes[1], a1) : a1;
+                    Object ca2 = s.needsCoercion ? coerceArg(s.paramTypes[2], a2) : a2;
+                    Object res = s.genericHandle.invokeExact(ca0, ca1, ca2);
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{a0, a1, a2});
+        }
+
+        @Override
+        public Object invokeVarargs(Object[] args) {
+            int n = args.length;
+            MethodSlot s = (n < byArity.length) ? byArity[n] : null;
+            if (s == null && varArgsSlot != null && n >= varArgsSlot.paramTypes.length - 1) {
+                s = varArgsSlot;
+            }
+            if (s == null) {
+                throw arityError(n);
+            }
+            return invokeSlot(s, args);
         }
     }
 
@@ -1533,20 +2017,82 @@ public final class Interop {
         private final Class<?> clazz;
         private final String methodName;
         private final Class<?>[] paramTags;
-        private final Method[] byArity;
-        private final Method varArgsMethod;
+        private final MethodSlot[] byArity;
+        private final MethodSlot varArgsSlot;
 
         InstanceMethodValueFn(Class<?> clazz, String methodName, Class<?>[] paramTags, Method[] byArity) {
             super(clazz.getName() + "/." + methodName);
             this.clazz = clazz;
             this.methodName = methodName;
             this.paramTags = paramTags;
-            this.byArity = byArity;
-            Method va = null;
-            for (Method m : byArity) {
-                if (m != null && m.isVarArgs()) { va = m; break; }
+            this.byArity = new MethodSlot[byArity.length];
+            MethodSlot va = null;
+            for (int i = 0; i < byArity.length; i++) {
+                Method m = byArity[i];
+                if (m != null) {
+                    MethodSlot slot = new MethodSlot(m, false);
+                    this.byArity[i] = slot;
+                    if (va == null && slot.isVarArgs) va = slot;
+                }
             }
-            this.varArgsMethod = va;
+            this.varArgsSlot = va;
+        }
+
+        private void checkTarget(Object target) {
+            if (target == null) {
+                throw new NullPointerException("Cannot call " + clazz.getName() + "/." + methodName + " on nil");
+            }
+            if (!clazz.isInstance(target)) {
+                throw new ClassCastException("Cannot cast " + target.getClass().getName() + " to " + clazz.getName());
+            }
+        }
+
+        @Override
+        public Object invoke(Object target) {
+            checkTarget(target);
+            MethodSlot s = byArity.length > 0 ? byArity[0] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object res = s.genericHandle.invokeExact(target);
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{target});
+        }
+
+        @Override
+        public Object invoke(Object target, Object a0) {
+            checkTarget(target);
+            MethodSlot s = byArity.length > 1 ? byArity[1] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object res = s.genericHandle.invokeExact(target, ca0);
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{target, a0});
+        }
+
+        @Override
+        public Object invoke(Object target, Object a0, Object a1) {
+            checkTarget(target);
+            MethodSlot s = byArity.length > 2 ? byArity[2] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object ca1 = s.needsCoercion ? coerceArg(s.paramTypes[1], a1) : a1;
+                    Object res = s.genericHandle.invokeExact(target, ca0, ca1);
+                    return s.needsBoxResult ? boxResult(res) : res;
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{target, a0, a1});
         }
 
         @Override
@@ -1555,24 +2101,21 @@ public final class Interop {
                 throw arityError(0);
             }
             Object target = args[0];
-            if (target == null) {
-                throw new NullPointerException("Cannot call " + clazz.getName() + "/." + methodName + " on nil");
-            }
-            if (!clazz.isInstance(target)) {
-                throw new ClassCastException("Cannot cast " + target.getClass().getName() + " to " + clazz.getName());
-            }
+            checkTarget(target);
             Object[] rest = args.length == 1 ? Fn.EMPTY_ARGS : Arrays.copyOfRange(args, 1, args.length);
             int n = rest.length;
-            Method m = (n < byArity.length) ? byArity[n] : null;
-            if (m == null && varArgsMethod != null && n >= varArgsMethod.getParameterCount() - 1) {
-                m = varArgsMethod;
+            MethodSlot s = (n < byArity.length) ? byArity[n] : null;
+            if (s == null && varArgsSlot != null && n >= varArgsSlot.paramTypes.length - 1) {
+                s = varArgsSlot;
             }
-            if (m == null) {
+            if (s == null) {
                 throw arityError(args.length);
             }
-            boolean va = effectiveVarArgs(m.getParameterTypes(), m.isVarArgs(), rest);
+            boolean va = effectiveVarArgs(s.paramTypes, s.isVarArgs, rest);
             try {
-                return boxResult(m.invoke(target, coerceArgs(m.getParameterTypes(), va, rest)));
+                Object[] callArgs = (s.needsCoercion || va) ? coerceArgs(s.paramTypes, va, rest) : rest;
+                Object res = s.method.invoke(target, callArgs);
+                return s.needsBoxResult ? boxResult(res) : res;
             } catch (InvocationTargetException e) {
                 throw RT.sneakyThrow(e.getTargetException());
             } catch (ReflectiveOperationException e) {
@@ -1584,34 +2127,98 @@ public final class Interop {
     private static final class ConstructorValueFn extends Fn.NamedFn {
         private final Class<?> clazz;
         private final Class<?>[] paramTags;
-        private final Constructor<?>[] byArity;
-        private final Constructor<?> varArgsCtor;
+        private final CtorSlot[] byArity;
+        private final CtorSlot varArgsSlot;
 
         ConstructorValueFn(Class<?> clazz, Class<?>[] paramTags, Constructor<?>[] byArity) {
             super(clazz.getName() + "/new");
             this.clazz = clazz;
             this.paramTags = paramTags;
-            this.byArity = byArity;
-            Constructor<?> va = null;
-            for (Constructor<?> c : byArity) {
-                if (c != null && c.isVarArgs()) { va = c; break; }
+            this.byArity = new CtorSlot[byArity.length];
+            CtorSlot va = null;
+            for (int i = 0; i < byArity.length; i++) {
+                Constructor<?> c = byArity[i];
+                if (c != null) {
+                    CtorSlot slot = new CtorSlot(c);
+                    this.byArity[i] = slot;
+                    if (va == null && slot.isVarArgs) va = slot;
+                }
             }
-            this.varArgsCtor = va;
+            this.varArgsSlot = va;
+        }
+
+        @Override
+        public Object invoke() {
+            CtorSlot s = byArity.length > 0 ? byArity[0] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    return s.genericHandle.invokeExact();
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(Fn.EMPTY_ARGS);
+        }
+
+        @Override
+        public Object invoke(Object a0) {
+            CtorSlot s = byArity.length > 1 ? byArity[1] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    return s.genericHandle.invokeExact(ca0);
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{a0});
+        }
+
+        @Override
+        public Object invoke(Object a0, Object a1) {
+            CtorSlot s = byArity.length > 2 ? byArity[2] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object ca1 = s.needsCoercion ? coerceArg(s.paramTypes[1], a1) : a1;
+                    return s.genericHandle.invokeExact(ca0, ca1);
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{a0, a1});
+        }
+
+        @Override
+        public Object invoke(Object a0, Object a1, Object a2) {
+            CtorSlot s = byArity.length > 3 ? byArity[3] : null;
+            if (s != null && s.genericHandle != null) {
+                try {
+                    Object ca0 = s.needsCoercion ? coerceArg(s.paramTypes[0], a0) : a0;
+                    Object ca1 = s.needsCoercion ? coerceArg(s.paramTypes[1], a1) : a1;
+                    Object ca2 = s.needsCoercion ? coerceArg(s.paramTypes[2], a2) : a2;
+                    return s.genericHandle.invokeExact(ca0, ca1, ca2);
+                } catch (Throwable t) {
+                    throw RT.sneakyThrow(t);
+                }
+            }
+            return invokeVarargs(new Object[]{a0, a1, a2});
         }
 
         @Override
         public Object invokeVarargs(Object[] args) {
             int n = args.length;
-            Constructor<?> c = (n < byArity.length) ? byArity[n] : null;
-            if (c == null && varArgsCtor != null && n >= varArgsCtor.getParameterCount() - 1) {
-                c = varArgsCtor;
+            CtorSlot s = (n < byArity.length) ? byArity[n] : null;
+            if (s == null && varArgsSlot != null && n >= varArgsSlot.paramTypes.length - 1) {
+                s = varArgsSlot;
             }
-            if (c == null) {
+            if (s == null) {
                 throw arityError(n);
             }
-            boolean va = effectiveVarArgs(c.getParameterTypes(), c.isVarArgs(), args);
+            boolean va = effectiveVarArgs(s.paramTypes, s.isVarArgs, args);
             try {
-                return c.newInstance(coerceArgs(c.getParameterTypes(), va, args));
+                Object[] callArgs = (s.needsCoercion || va) ? coerceArgs(s.paramTypes, va, args) : args;
+                return s.ctor.newInstance(callArgs);
             } catch (InvocationTargetException e) {
                 throw RT.sneakyThrow(e.getTargetException());
             } catch (ReflectiveOperationException e) {

@@ -1417,12 +1417,26 @@ public final class TypeAnalyzer {
             return record(n, ValType.ANY);
         }
         if (n instanceof SetFieldNode sf) {
-            analyzeNode(sf.target);
+            ValType tt = analyzeNode(sf.target);
             analyzeNode(sf.val);
+            if (tt.isRef() && !PersistentHashMap.class.isAssignableFrom(tt.refClass)) {
+                Field f = Interop.findPublicField(tt.refClass, sf.fieldName, false);
+                if (f != null && !Modifier.isFinal(f.getModifiers())) {
+                    resolvedFields.put(sf, f);
+                    return record(n, ValType.fromJavaReturn(f.getType()));
+                }
+            }
+            resolvedFields.remove(sf);
             return record(n, ValType.ANY);
         }
         if (n instanceof SetStaticFieldNode ssf) {
             analyzeNode(ssf.val);
+            Field f = Interop.findPublicField(ssf.clazz, ssf.fieldName, true);
+            if (f != null && !Modifier.isFinal(f.getModifiers())) {
+                resolvedFields.put(ssf, f);
+                return record(n, ValType.fromJavaReturn(f.getType()));
+            }
+            resolvedFields.remove(ssf);
             return record(n, ValType.ANY);
         }
 
@@ -1434,6 +1448,7 @@ public final class TypeAnalyzer {
             ValType t0 = analyzeNode(c.a);
             ValType resT = checkSelfVarCall(c.v, new ValType[]{t0});
             if (resT == ValType.ANY) resT = coreArrayVarType(c.v);
+            if (resT == ValType.ANY) resT = coreNarrowCastVarType(c.v);
             return record(n, resT);
         }
         if (n instanceof VarCall2Node c) {
@@ -1785,9 +1800,7 @@ public final class TypeAnalyzer {
         if (n instanceof StaticMethodNode sm) {
             ValType[] argTypes = analyzeArray(sm.args);
             Method m = Interop.findPublicMethodForTags(sm.clazz, sm.methodName, sm.paramTags, argTypes, true);
-            if (m != null && !m.getDeclaringClass().isInterface()) {
-                // Classfile version 49 disallows invokestatic to InterfaceMethodref under verification;
-                // leave interface static calls unresolved so BytecodeJIT routes them through Interop.
+            if (m != null) {
                 resolvedMethods.put(sm, m);
                 return record(n, ValType.fromJavaReturn(m.getReturnType()));
             }
@@ -1950,6 +1963,18 @@ public final class TypeAnalyzer {
             return ValType.ref(comp, false);
         }
         return fallback;
+    }
+
+    private static ValType coreNarrowCastVarType(Var v) {
+        if (Core.coreRedefined || v == null || v.ns != RT.CLOJURE_NS) return ValType.ANY;
+        return switch (v.sym.name) {
+            case "int", "unchecked-int" -> ValType.ref(Integer.class, true);
+            case "short", "unchecked-short" -> ValType.ref(Short.class, true);
+            case "byte", "unchecked-byte" -> ValType.ref(Byte.class, true);
+            case "char", "unchecked-char" -> ValType.ref(Character.class, true);
+            case "float", "unchecked-float" -> ValType.ref(Float.class, true);
+            default -> ValType.ANY;
+        };
     }
 
     private static ValType coreArrayVarType(Var v) {

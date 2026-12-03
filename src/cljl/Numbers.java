@@ -80,12 +80,26 @@ public final class Numbers {
         return toLong(o);
     }
 
+    public static int intCast(long l) {
+        if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Value out of range for int: " + l);
+        }
+        return (int) l;
+    }
+
     public static int intCast(Object o) {
         long l = longCast(o);
         if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Value out of range for int: " + o);
         }
         return (int) l;
+    }
+
+    public static short shortCast(long l) {
+        if (l < Short.MIN_VALUE || l > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("Value out of range for short: " + l);
+        }
+        return (short) l;
     }
 
     public static short shortCast(Object o) {
@@ -96,12 +110,26 @@ public final class Numbers {
         return (short) l;
     }
 
+    public static byte byteCast(long l) {
+        if (l < Byte.MIN_VALUE || l > Byte.MAX_VALUE) {
+            throw new IllegalArgumentException("Value out of range for byte: " + l);
+        }
+        return (byte) l;
+    }
+
     public static byte byteCast(Object o) {
         long l = longCast(o);
         if (l < Byte.MIN_VALUE || l > Byte.MAX_VALUE) {
             throw new IllegalArgumentException("Value out of range for byte: " + o);
         }
         return (byte) l;
+    }
+
+    public static char charCast(long l) {
+        if (l < Character.MIN_VALUE || l > Character.MAX_VALUE) {
+            throw new IllegalArgumentException("Value out of range for char: " + l);
+        }
+        return (char) l;
     }
 
     public static char charCast(Object o) {
@@ -792,6 +820,13 @@ public final class Numbers {
             return rx.equals(ry);
         }
         return false;
+    }
+
+    public static float floatCast(double d) {
+        if (!Double.isNaN(d) && !Double.isInfinite(d) && (d < -Float.MAX_VALUE || d > Float.MAX_VALUE)) {
+            throw new IllegalArgumentException("Value out of range for float: " + d);
+        }
+        return (float) d;
     }
 
     public static float floatCast(Object x) {

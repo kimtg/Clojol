@@ -134,8 +134,10 @@ public final class BytecodeJIT {
     private static final int POP = 0x57;
     private static final int POP2 = 0x58;
     private static final int DUP = 0x59;
+    private static final int DUP_X1 = 0x5a;
     private static final int DUP_X2 = 0x5b;
     private static final int DUP2 = 0x5c;
+    private static final int DUP2_X1 = 0x5d;
     private static final int DUP2_X2 = 0x5e;
     private static final int LADD = 0x61;
     private static final int DADD = 0x63;
@@ -165,6 +167,7 @@ public final class BytecodeJIT {
     private static final int D2L = 0x8f;
     private static final int D2F = 0x90;
     private static final int I2B = 0x91;
+    private static final int I2C = 0x92;
     private static final int I2S = 0x93;
     private static final int LCMP = 0x94;
     private static final int DCMPL = 0x97;
@@ -252,6 +255,106 @@ public final class BytecodeJIT {
         ClassLoader parent = RT.baseLoader();
         JitClassLoader child = new JitClassLoader(parent);
         return child.define(binaryName, bytecode);
+    }
+
+    private static final JitClassLoader IFACE_BRIDGE_LOADER =
+            new JitClassLoader(BytecodeJIT.class.getClassLoader());
+    private static final ConcurrentHashMap<Method, String> IFACE_STATIC_BRIDGES = new ConcurrentHashMap<>();
+    private static final AtomicInteger IFACE_BRIDGE_SEQ = new AtomicInteger();
+
+    private static void emitLoadParam(ByteArrayOutputStream code, Class<?> pt, int slot) {
+        int base;
+        if (pt == long.class) base = 0x16;      // LLOAD
+        else if (pt == double.class) base = 0x18; // DLOAD
+        else if (pt == float.class) base = 0x17;  // FLOAD
+        else if (pt.isPrimitive()) base = 0x15;   // ILOAD
+        else base = 0x19;                         // ALOAD
+        if (slot <= 3) {
+            int shortBase = switch (base) {
+                case 0x15 -> 0x1a;
+                case 0x16 -> 0x1e;
+                case 0x17 -> 0x22;
+                case 0x18 -> 0x26;
+                default -> 0x2a;
+            };
+            code.write(shortBase + slot);
+        } else {
+            code.write(base);
+            code.write(slot & 0xff);
+        }
+    }
+
+    private static String getOrCreateInterfaceStaticBridge(Method m) {
+        return IFACE_STATIC_BRIDGES.computeIfAbsent(m, method -> {
+            String binaryName = "cljl.jit.IfaceBridge$" + IFACE_BRIDGE_SEQ.incrementAndGet();
+            String internalName = binaryName.replace('.', '/');
+            Class<?>[] pts = method.getParameterTypes();
+            Class<?> ret = method.getReturnType();
+            String desc = CodeGen.methodDesc(ret, pts);
+
+            JitConstantPool cp = new JitConstantPool();
+            int thisIdx = cp.addClass(internalName);
+            int superIdx = cp.addClass("java/lang/Object");
+            int codeNameIdx = cp.addUtf8("Code");
+            int callNameIdx = cp.addUtf8("call");
+            int callDescIdx = cp.addUtf8(desc);
+            int ifaceMethodIdx = cp.addInterfaceMethodref(
+                    method.getDeclaringClass().getName().replace('.', '/'),
+                    method.getName(), desc);
+
+            ByteArrayOutputStream code = new ByteArrayOutputStream(32);
+            int slot = 0;
+            for (Class<?> pt : pts) {
+                emitLoadParam(code, pt, slot);
+                slot += (pt == long.class || pt == double.class) ? 2 : 1;
+            }
+            code.write(INVOKESTATIC);
+            code.write((ifaceMethodIdx >>> 8) & 0xff);
+            code.write(ifaceMethodIdx & 0xff);
+            if (ret == void.class) code.write(RETURN);
+            else if (ret == long.class) code.write(LRETURN);
+            else if (ret == double.class) code.write(DRETURN);
+            else if (ret == float.class) code.write(0xae); // FRETURN
+            else if (ret.isPrimitive()) code.write(IRETURN);
+            else code.write(ARETURN);
+
+            byte[] codeBytes = code.toByteArray();
+            int retWords = CodeGen.slotWidth(ret);
+            int maxStack = Math.max(slot, retWords);
+
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(256);
+                DataOutputStream out = new DataOutputStream(baos);
+                out.writeInt(0xCAFEBABE);
+                out.writeShort(0);
+                out.writeShort(52); // Java 8: supports invokestatic to InterfaceMethodref
+                cp.writeTo(out);
+                out.writeShort(0x0031); // ACC_PUBLIC | ACC_FINAL | ACC_SUPER
+                out.writeShort(thisIdx);
+                out.writeShort(superIdx);
+                out.writeShort(0); // interfaces
+                out.writeShort(0); // fields
+                out.writeShort(1); // methods: call
+                out.writeShort(0x0009); // ACC_PUBLIC | ACC_STATIC
+                out.writeShort(callNameIdx);
+                out.writeShort(callDescIdx);
+                out.writeShort(1); // attributes: Code
+                out.writeShort(codeNameIdx);
+                out.writeInt(12 + codeBytes.length);
+                out.writeShort(maxStack);
+                out.writeShort(slot); // max_locals
+                out.writeInt(codeBytes.length);
+                out.write(codeBytes);
+                out.writeShort(0); // exception_table_length
+                out.writeShort(0); // code attributes
+                out.writeShort(0); // class attributes
+                out.flush();
+                IFACE_BRIDGE_LOADER.defineClass(binaryName, baos.toByteArray(), null);
+                return internalName;
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        });
     }
 
     public static boolean canCompile(CompiledFn cf) {
@@ -3130,8 +3233,10 @@ public final class BytecodeJIT {
         void pop() { code.write(POP); adjStack(-1); }
         void pop2() { code.write(POP2); adjStack(-2); }
         void dup() { code.write(DUP); adjStack(1); }
+        void dupX1() { code.write(DUP_X1); adjStack(1); }
         void dupX2() { code.write(DUP_X2); adjStack(1); }
         void dup2() { code.write(DUP2); adjStack(2); }
+        void dup2X1() { code.write(DUP2_X1); adjStack(2); }
         void dup2X2() { code.write(DUP2_X2); adjStack(2); }
         void ixor() { code.write(IXOR); adjStack(-1); }
         void isub() { code.write(ISUB); adjStack(-1); }
@@ -3165,6 +3270,7 @@ public final class BytecodeJIT {
         void d2l() { code.write(D2L); }
         void d2f() { code.write(D2F); adjStack(-1); }
         void i2b() { code.write(I2B); }
+        void i2c() { code.write(I2C); }
         void i2s() { code.write(I2S); }
         void lcmp() { code.write(LCMP); adjStack(-3); }
         void dcmpl() { code.write(DCMPL); adjStack(-3); }
@@ -3232,11 +3338,15 @@ public final class BytecodeJIT {
         }
 
         void putfield(String owner, String name, String desc) {
+            putfield(owner, name, desc, 1);
+        }
+
+        void putfield(String owner, String name, String desc, int width) {
             int idx = ce.cp.addFieldref(owner, name, desc);
             code.write(PUTFIELD);
             code.write((idx >>> 8) & 0xff);
             code.write(idx & 0xff);
-            adjStack(-2);
+            adjStack(-(1 + width));
         }
 
         void invokevirtual(String owner, String name, String desc, int argSlots, int retSlots) {
@@ -3822,8 +3932,8 @@ public final class BytecodeJIT {
                     return false;
                 }
             }
-            if (n instanceof StaticMethodNode sm && analysis != null) {
-                Method m = analysis.resolvedMethods.get(sm);
+            if (n instanceof StaticMethodNode sm) {
+                Method m = resolvedStaticMethod(sm);
                 if (m != null && m.getReturnType() == void.class) {
                     emitResolvedStaticCallRaw(sm, m);
                     return false;
@@ -3833,6 +3943,30 @@ public final class BytecodeJIT {
                 Method m = analysis.resolvedMethods.get(im);
                 if (m != null && m.getReturnType() == void.class) {
                     emitResolvedInstanceCallRaw(im, m);
+                    return false;
+                }
+            }
+            if (n instanceof SetFieldNode sf && analysis != null) {
+                Field f = analysis.resolvedFields.get(sf);
+                if (f != null) {
+                    Class<?> ownerCls = f.getDeclaringClass();
+                    Class<?> ft = f.getType();
+                    int w = slotWidth(ft);
+                    emitRef(sf.target, ownerCls);
+                    emitJavaArg(sf.val, ft);
+                    recordLine(sf.line);
+                    putfield(ownerCls.getName().replace('.', '/'), f.getName(), typeDesc(ft), w);
+                    return false;
+                }
+            }
+            if (n instanceof SetStaticFieldNode ssf && analysis != null) {
+                Field f = analysis.resolvedFields.get(ssf);
+                if (f != null) {
+                    Class<?> ft = f.getType();
+                    int w = slotWidth(ft);
+                    emitJavaArg(ssf.val, ft);
+                    recordLine(ssf.line);
+                    putstatic(f.getDeclaringClass().getName().replace('.', '/'), f.getName(), typeDesc(ft), w);
                     return false;
                 }
             }
@@ -4250,8 +4384,8 @@ public final class BytecodeJIT {
                     l2i(); i2b(); dupX2(); bastore(); i2l(); return false;
                 }
             }
-            if (node instanceof StaticMethodNode sm && analysis != null) {
-                Method m = analysis.resolvedMethods.get(sm);
+            if (node instanceof StaticMethodNode sm) {
+                Method m = resolvedStaticMethod(sm);
                 if (m != null && ValType.fromJavaReturn(m.getReturnType()) == ValType.LONG) {
                     emitResolvedStaticCallRaw(sm, m);
                     coerceJavaReturnToStack(m.getReturnType(), ValType.LONG);
@@ -4373,6 +4507,13 @@ public final class BytecodeJIT {
             }
             int primLongRes = tryEmitPrimCall(node, ValType.LONG);
             if (primLongRes != 0) return primLongRes == 2;
+
+            if (node instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                    && ("int".equals(vc.v.sym.name) || "unchecked-int".equals(vc.v.sym.name))) {
+                emitUnboxedIntCast(vc);
+                i2l();
+                return false;
+            }
 
             if (emitBoxedImpl(node)) return true;
             invokestatic("cljl/Numbers", "longCast", "(Ljava/lang/Object;)J", 1, 2);
@@ -4560,8 +4701,8 @@ public final class BytecodeJIT {
                     d2f(); dupX2(); fastore(); f2d(); return false;
                 }
             }
-            if (node instanceof StaticMethodNode sm && analysis != null) {
-                Method m = analysis.resolvedMethods.get(sm);
+            if (node instanceof StaticMethodNode sm) {
+                Method m = resolvedStaticMethod(sm);
                 if (m != null && ValType.fromJavaReturn(m.getReturnType()) == ValType.DOUBLE) {
                     emitResolvedStaticCallRaw(sm, m);
                     coerceJavaReturnToStack(m.getReturnType(), ValType.DOUBLE);
@@ -5115,8 +5256,8 @@ public final class BytecodeJIT {
                 bastore();
                 return false;
             }
-            if (node instanceof StaticMethodNode sm && analysis != null) {
-                Method m = analysis.resolvedMethods.get(sm);
+            if (node instanceof StaticMethodNode sm) {
+                Method m = resolvedStaticMethod(sm);
                 if (m != null && m.getReturnType() == boolean.class) {
                     emitResolvedStaticCallRaw(sm, m);
                     return false;
@@ -6103,17 +6244,151 @@ public final class BytecodeJIT {
             return words;
         }
 
+        private void emitUnboxedIntCast(VarCall1Node vc) {
+            boolean checked = "int".equals(vc.v.sym.name);
+            int stackAtBranch = curStack;
+            getstatic("cljl/Core", "coreRedefined", "Z", 1);
+            Label slowLbl = new Label(), doneLbl = new Label();
+            ifne(slowLbl);
+            if (typeOf(vc.a) == ValType.LONG) {
+                if (vc.a instanceof ConstNode cn && cn.isLong
+                        && cn.longVal >= Integer.MIN_VALUE && cn.longVal <= Integer.MAX_VALUE) {
+                    iconst((int) cn.longVal);
+                } else {
+                    emitLong(vc.a);
+                    if (checked) invokestatic("cljl/Numbers", "intCast", "(J)I", 2, 1);
+                    else l2i();
+                }
+            } else {
+                emitBoxed(vc.a);
+                invokestatic("cljl/Numbers", checked ? "intCast" : "uncheckedInt", "(Ljava/lang/Object;)I", 1, 1);
+            }
+            gotoLabel(doneLbl);
+            curStack = stackAtBranch;
+            markLabel(slowLbl);
+            emitBoxed(vc);
+            invokestatic("cljl/Numbers", "intCast", "(Ljava/lang/Object;)I", 1, 1);
+            markLabel(doneLbl);
+        }
+
+        private void emitUnboxedNarrowIntSubCast(VarCall1Node vc, Class<?> pt) {
+            String name = vc.v.sym.name;
+            boolean checked = !name.startsWith("unchecked-");
+            String castMethod = switch (name) {
+                case "short" -> "shortCast";
+                case "unchecked-short" -> "uncheckedShort";
+                case "byte" -> "byteCast";
+                case "unchecked-byte" -> "uncheckedByte";
+                case "char" -> "charCast";
+                case "unchecked-char" -> "uncheckedChar";
+                default -> null;
+            };
+            String desc = pt == short.class ? "S" : (pt == byte.class ? "B" : "C");
+            int stackAtBranch = curStack;
+            getstatic("cljl/Core", "coreRedefined", "Z", 1);
+            Label slowLbl = new Label(), doneLbl = new Label();
+            ifne(slowLbl);
+            if (typeOf(vc.a) == ValType.LONG) {
+                emitLong(vc.a);
+                if (checked) {
+                    invokestatic("cljl/Numbers", castMethod, "(J)" + desc, 2, 1);
+                } else {
+                    l2i();
+                    if (pt == short.class) i2s();
+                    else if (pt == byte.class) i2b();
+                    else i2c();
+                }
+            } else {
+                emitBoxed(vc.a);
+                invokestatic("cljl/Numbers", castMethod, "(Ljava/lang/Object;)" + desc, 1, 1);
+            }
+            gotoLabel(doneLbl);
+            curStack = stackAtBranch;
+            markLabel(slowLbl);
+            emitBoxed(vc);
+            invokestatic("cljl/Numbers", pt == short.class ? "shortCast" : (pt == byte.class ? "byteCast" : "charCast"), "(Ljava/lang/Object;)" + desc, 1, 1);
+            markLabel(doneLbl);
+        }
+
+        private void emitUnboxedFloatCast(VarCall1Node vc) {
+            boolean checked = "float".equals(vc.v.sym.name);
+            int stackAtBranch = curStack;
+            getstatic("cljl/Core", "coreRedefined", "Z", 1);
+            Label slowLbl = new Label(), doneLbl = new Label();
+            ifne(slowLbl);
+            ValType at = typeOf(vc.a);
+            if (at == ValType.DOUBLE || at == ValType.LONG) {
+                emitDouble(vc.a);
+                if (checked) invokestatic("cljl/Numbers", "floatCast", "(D)F", 2, 1);
+                else d2f();
+            } else {
+                emitBoxed(vc.a);
+                invokestatic("cljl/Numbers", checked ? "floatCast" : "uncheckedFloat", "(Ljava/lang/Object;)F", 1, 1);
+            }
+            gotoLabel(doneLbl);
+            curStack = stackAtBranch;
+            markLabel(slowLbl);
+            emitBoxed(vc);
+            invokestatic("cljl/Numbers", "floatCast", "(Ljava/lang/Object;)F", 1, 1);
+            markLabel(doneLbl);
+        }
+
         private int emitJavaArg(Node arg, Class<?> pt) {
             if (pt == long.class) { emitLong(arg); return 2; }
-            if (pt == int.class) { emitLong(arg); l2i(); return 1; }
-            if (pt == short.class) { emitLong(arg); l2i(); i2s(); return 1; }
-            if (pt == byte.class) { emitLong(arg); l2i(); i2b(); return 1; }
+            if (pt == int.class) {
+                if (arg instanceof ConstNode cn && cn.isLong
+                        && cn.longVal >= Integer.MIN_VALUE && cn.longVal <= Integer.MAX_VALUE) {
+                    iconst((int) cn.longVal);
+                } else if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                        && ("int".equals(vc.v.sym.name) || "unchecked-int".equals(vc.v.sym.name))) {
+                    emitUnboxedIntCast(vc);
+                } else {
+                    emitLong(arg);
+                    l2i();
+                }
+                return 1;
+            }
+            if (pt == short.class) {
+                if (arg instanceof ConstNode cn && cn.isLong
+                        && cn.longVal >= Short.MIN_VALUE && cn.longVal <= Short.MAX_VALUE) {
+                    iconst((short) cn.longVal);
+                } else if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                        && ("short".equals(vc.v.sym.name) || "unchecked-short".equals(vc.v.sym.name))) {
+                    emitUnboxedNarrowIntSubCast(vc, short.class);
+                } else {
+                    emitLong(arg); l2i(); i2s();
+                }
+                return 1;
+            }
+            if (pt == byte.class) {
+                if (arg instanceof ConstNode cn && cn.isLong
+                        && cn.longVal >= Byte.MIN_VALUE && cn.longVal <= Byte.MAX_VALUE) {
+                    iconst((byte) cn.longVal);
+                } else if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                        && ("byte".equals(vc.v.sym.name) || "unchecked-byte".equals(vc.v.sym.name))) {
+                    emitUnboxedNarrowIntSubCast(vc, byte.class);
+                } else {
+                    emitLong(arg); l2i(); i2b();
+                }
+                return 1;
+            }
             if (pt == double.class) { emitDouble(arg); return 2; }
-            if (pt == float.class) { emitDouble(arg); d2f(); return 1; }
+            if (pt == float.class) {
+                if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                        && ("float".equals(vc.v.sym.name) || "unchecked-float".equals(vc.v.sym.name))) {
+                    emitUnboxedFloatCast(vc);
+                } else {
+                    emitDouble(arg); d2f();
+                }
+                return 1;
+            }
             if (pt == boolean.class) { emitBoolean(arg); return 1; }
             if (pt == char.class) {
                 if (arg instanceof ConstNode cn && cn.val instanceof Character c) {
                     iconst((int) c);
+                } else if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                        && ("char".equals(vc.v.sym.name) || "unchecked-char".equals(vc.v.sym.name))) {
+                    emitUnboxedNarrowIntSubCast(vc, char.class);
                 } else {
                     emitBoxed(arg);
                     invokestatic("cljl/BytecodeJIT", "toChar", "(Ljava/lang/Object;)C", 1, 1);
@@ -6127,7 +6402,17 @@ public final class BytecodeJIT {
             }
             if (pt == Integer.class) {
                 if (typeOf(arg) == ValType.NIL) aconstNull();
-                else { emitLong(arg); l2i(); invokestatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", 1, 1); }
+                else if (arg instanceof ConstNode cn && cn.isLong
+                        && cn.longVal >= Integer.MIN_VALUE && cn.longVal <= Integer.MAX_VALUE) {
+                    iconst((int) cn.longVal);
+                    invokestatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", 1, 1);
+                } else if (arg instanceof VarCall1Node vc && vc.v != null && vc.v.ns == RT.CLOJURE_NS
+                        && ("int".equals(vc.v.sym.name) || "unchecked-int".equals(vc.v.sym.name))) {
+                    emitUnboxedIntCast(vc);
+                    invokestatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", 1, 1);
+                } else {
+                    emitLong(arg); l2i(); invokestatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", 1, 1);
+                }
                 return 1;
             }
             if (pt == Double.class) {
@@ -6163,14 +6448,25 @@ public final class BytecodeJIT {
             return 1;
         }
 
+        private Method resolvedStaticMethod(StaticMethodNode sm) {
+            Method m = analysis != null ? analysis.resolvedMethods.get(sm) : null;
+            if (m != null && m.getDeclaringClass().isInterface() && ce.aotMode) return null;
+            return m;
+        }
+
         private void emitResolvedStaticCallRaw(StaticMethodNode sm, Method m) {
-            String owner = m.getDeclaringClass().getName().replace('.', '/');
+            Class<?> ownerCls = m.getDeclaringClass();
             Class<?>[] pts = m.getParameterTypes();
             Class<?> ret = m.getReturnType();
+            String desc = methodDesc(ret, pts);
             int argWords = emitJavaArgs(sm.args, pts);
             int retWords = slotWidth(ret);
             recordLine(sm.line);
-            invokestatic(owner, m.getName(), methodDesc(ret, pts), argWords, retWords);
+            if (ownerCls.isInterface()) {
+                invokestatic(getOrCreateInterfaceStaticBridge(m), "call", desc, argWords, retWords);
+            } else {
+                invokestatic(ownerCls.getName().replace('.', '/'), m.getName(), desc, argWords, retWords);
+            }
         }
 
         private void emitResolvedInstanceCallRaw(InstanceMethodNode im, Method m) {
@@ -7297,7 +7593,7 @@ public final class BytecodeJIT {
                 return false;
             }
             if (node instanceof StaticMethodNode sm) {
-                Method m = analysis != null ? analysis.resolvedMethods.get(sm) : null;
+                Method m = resolvedStaticMethod(sm);
                 if (m != null) {
                     emitResolvedStaticCallRaw(sm, m);
                     coerceJavaReturnToStack(m.getReturnType(), ValType.ANY);
@@ -7364,9 +7660,23 @@ public final class BytecodeJIT {
                 } else {
                     emitBoxed(im.target);
                     ldcString(im.methodName);
-                    emitObjectArrayOrEmpty(im.args);
-                    recordLine(im.line);
-                    invokestatic("cljl/Interop", "invokeInstanceMethod", "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", 3, 1);
+                    if (im.args.length == 0) {
+                        recordLine(im.line);
+                        invokestatic("cljl/Interop", "invokeInstanceMethod0", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;", 2, 1);
+                    } else if (im.args.length == 1) {
+                        emitBoxed(im.args[0]);
+                        recordLine(im.line);
+                        invokestatic("cljl/Interop", "invokeInstanceMethod1", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;", 3, 1);
+                    } else if (im.args.length == 2) {
+                        emitBoxed(im.args[0]);
+                        emitBoxed(im.args[1]);
+                        recordLine(im.line);
+                        invokestatic("cljl/Interop", "invokeInstanceMethod2", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", 4, 1);
+                    } else {
+                        emitObjectArrayOrEmpty(im.args);
+                        recordLine(im.line);
+                        invokestatic("cljl/Interop", "invokeInstanceMethod", "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", 3, 1);
+                    }
                 }
                 return false;
             }
@@ -7378,6 +7688,19 @@ public final class BytecodeJIT {
                 return false;
             }
             if (node instanceof SetFieldNode sf) {
+                Field f = analysis != null ? analysis.resolvedFields.get(sf) : null;
+                if (f != null) {
+                    Class<?> ownerCls = f.getDeclaringClass();
+                    Class<?> ft = f.getType();
+                    int w = slotWidth(ft);
+                    emitRef(sf.target, ownerCls);
+                    emitJavaArg(sf.val, ft);
+                    if (w == 2) dup2X1(); else dupX1();
+                    recordLine(sf.line);
+                    putfield(ownerCls.getName().replace('.', '/'), f.getName(), typeDesc(ft), w);
+                    coerceJavaReturnToStack(ft, ValType.ANY);
+                    return false;
+                }
                 emitBoxed(sf.target);
                 ldcString(sf.fieldName);
                 emitBoxed(sf.val);
@@ -7385,6 +7708,17 @@ public final class BytecodeJIT {
                 return false;
             }
             if (node instanceof SetStaticFieldNode ssf) {
+                Field f = analysis != null ? analysis.resolvedFields.get(ssf) : null;
+                if (f != null) {
+                    Class<?> ft = f.getType();
+                    int w = slotWidth(ft);
+                    emitJavaArg(ssf.val, ft);
+                    if (w == 2) dup2(); else dup();
+                    recordLine(ssf.line);
+                    putstatic(f.getDeclaringClass().getName().replace('.', '/'), f.getName(), typeDesc(ft), w);
+                    coerceJavaReturnToStack(ft, ValType.ANY);
+                    return false;
+                }
                 loadConstObj(ssf.clazz);
                 checkcast("java/lang/Class");
                 ldcString(ssf.fieldName);
