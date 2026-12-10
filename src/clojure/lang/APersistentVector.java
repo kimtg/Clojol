@@ -6,7 +6,9 @@ package clojure.lang;
 public abstract class APersistentVector extends cljl.Fn implements IPersistentVector, IHashEq {
     protected APersistentVector() {}
 
+    @SuppressWarnings("serial")
     public static final class RSeq extends cljl.lang.ASeq implements IndexedSeq, Counted {
+        private static final long serialVersionUID = 1L;
         public final IPersistentVector v;
         public final int i;
 

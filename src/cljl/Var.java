@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Clojure Var with ultra-fast root access (zero ThreadLocal overhead unless dynamic)
  * and thread-local dynamic binding frame stack.
  */
+@SuppressWarnings("serial")
 public final class Var extends clojure.lang.Var implements IRef, IMeta, IReference, clojure.lang.Settable, java.io.Serializable {
     private static final long serialVersionUID = 1L;
 

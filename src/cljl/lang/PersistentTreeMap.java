@@ -8,6 +8,7 @@ import java.util.*;
 /**
  * Persistent sorted map implemented as an immutable AVL tree with structural sharing.
  */
+@SuppressWarnings("serial")
 public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
         implements IPersistentMap, IObj, Sorted, Reversible, IHashEq, IKVReduce,
         Map<Object, Object>, Iterable<Map.Entry<Object, Object>>, java.io.Serializable {
@@ -320,6 +321,7 @@ public final class PersistentTreeMap extends clojure.lang.PersistentTreeMap
     }
 
     private static final class TreeSeq extends ASeq {
+        private static final long serialVersionUID = 1L;
         final List<Node> stack;
         final boolean asc;
 

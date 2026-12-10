@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+@SuppressWarnings("serial")
 public final class Namespace extends clojure.lang.Namespace implements IMeta, IReference, java.io.Serializable {
     private static final long serialVersionUID = 1L;
 

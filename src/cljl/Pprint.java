@@ -1832,6 +1832,7 @@ public final class Pprint {
     }
 
     private static final class UpAndOutException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         final boolean colon;
         UpAndOutException(boolean colon) { this.colon = colon; }
         @Override public Throwable fillInStackTrace() { return this; }

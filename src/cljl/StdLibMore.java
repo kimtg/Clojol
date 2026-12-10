@@ -2404,7 +2404,7 @@ public final class StdLibMore {
             return new PriorityMap(map.without(k), ordered.without(new PriKey(oldPri, k)), priCmp, meta);
         }
 
-        @Override public PriorityMap empty() { return new PriorityMap(PersistentHashMap.EMPTY, (PersistentTreeMap) ordered.empty(), priCmp, meta); }
+        @Override public PriorityMap empty() { return new PriorityMap(PersistentHashMap.EMPTY, ordered.empty(), priCmp, meta); }
 
         @Override public Object peek() {
             ISeq s = seq();

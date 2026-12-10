@@ -1298,7 +1298,7 @@ public final class CoreExtras {
                         .assoc(Keyword.intern("tag"), recordClassSym);
                 Symbol hintedThis = ts.withMeta(newMeta);
                 thisSym = hintedThis;
-                effectiveParams = (PersistentVector) params.assoc(0, hintedThis);
+                effectiveParams = params.assoc(0, hintedThis);
             }
         }
         Set<String> shadowed = new HashSet<>();
@@ -1516,7 +1516,7 @@ public final class CoreExtras {
             Object p = params.nth(i);
             Symbol g = Symbol.intern("mp__" + RT.nextID());
             if (p instanceof IMeta im && im.meta() != null) {
-                g = (Symbol) g.withMeta(im.meta());
+                g = g.withMeta(im.meta());
             }
             fnParams.add(g);
             loopBindings.add(p);

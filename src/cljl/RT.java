@@ -323,6 +323,7 @@ public final class RT {
         return mixCollectionHash(hash, n);
     }
 
+    @SuppressWarnings("serial")
     public static final class EquivKey implements java.io.Serializable {
         private static final long serialVersionUID = 1L;
         public final Object val;

@@ -3,6 +3,7 @@ package cljl.lang;
 import cljl.RT;
 import java.util.*;
 
+@SuppressWarnings("serial")
 public final class PersistentList extends clojure.lang.PersistentList implements IPersistentList, IReduce {
     private static final long serialVersionUID = 1L;
     public final Object first;

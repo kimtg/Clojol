@@ -911,7 +911,9 @@ public final class Core {
         return PersistentList.create(all.subList(0, all.size() - n));
     }
 
+    @SuppressWarnings("serial")
     private static final class Map1LazySeq extends LazySeq {
+        private static final long serialVersionUID = 1L;
         private Fn f;
         private ISeq src;
         Map1LazySeq(Fn f, ISeq src) {
@@ -1066,7 +1068,9 @@ public final class Core {
         }));
     }
 
+    @SuppressWarnings("serial")
     private static final class FilterLazySeq extends LazySeq {
+        private static final long serialVersionUID = 1L;
         private Fn pred;
         private ISeq src;
         private final boolean invert;
@@ -2569,7 +2573,10 @@ public final class Core {
         try {
             java.net.URLConnection conn = url.openConnection();
             long lm = conn.getLastModified();
-            try (InputStream is = conn.getInputStream()) { /* close cleanly */ } catch (IOException ignored) {}
+            try {
+                InputStream is = conn.getInputStream();
+                if (is != null) is.close();
+            } catch (IOException ignored) {}
             return lm;
         } catch (IOException e) {
             return 0L;
@@ -2912,6 +2919,7 @@ public final class Core {
         return new clojure.lang.ExceptionInfo(msg != null ? msg.toString() : null, map, cause);
     }
 
+    @SuppressWarnings("serial")
     private static final class ConstantlyFn extends Fn.NamedFn implements java.io.Serializable {
         private static final long serialVersionUID = 1L;
         private final Object val;

@@ -6,6 +6,7 @@ import cljl.RT;
 /**
  * Lazy infinite Cycle sequence (clojure.lang.Cycle) implementing IReduce and IDrop.
  */
+@SuppressWarnings("serial")
 public final class Cycle extends ASeq implements IReduce, IDrop {
     private static final long serialVersionUID = 1L;
 

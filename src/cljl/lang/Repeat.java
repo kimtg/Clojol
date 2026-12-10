@@ -5,6 +5,7 @@ import cljl.Fn;
 /**
  * Infinite or bounded Repeat sequence (clojure.lang.Repeat) implementing IReduce and IDrop.
  */
+@SuppressWarnings("serial")
 public final class Repeat extends ASeq implements IReduce, IDrop {
     private static final long serialVersionUID = 1L;
     private static final long INFINITE = -1L;

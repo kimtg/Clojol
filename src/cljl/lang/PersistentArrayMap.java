@@ -10,6 +10,7 @@ import java.util.*;
  * Backs `array-map` and small map literals (<= 8 entries), upgrading to PersistentHashMap
  * when assoc'd beyond HASHTABLE_THRESHOLD.
  */
+@SuppressWarnings("serial")
 public final class PersistentArrayMap extends clojure.lang.PersistentArrayMap
         implements IPersistentMap, IObj, IEditableCollection, IHashEq, IKVReduce, MapEquivalence,
                    Map<Object, Object>, Iterable<Map.Entry<Object, Object>>, Serializable {

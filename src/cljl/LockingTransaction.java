@@ -27,6 +27,7 @@ public final class LockingTransaction {
     private static final ThreadLocal<LockingTransaction> TRANSACTION = new ThreadLocal<>();
 
     static final class RetryEx extends Error {
+        private static final long serialVersionUID = 1L;
         static final RetryEx INSTANCE = new RetryEx();
         private RetryEx() { super(null, null, false, false); }
     }

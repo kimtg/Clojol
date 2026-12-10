@@ -4,7 +4,9 @@ import cljl.Core;
 import cljl.Fn;
 import cljl.Numbers;
 
+@SuppressWarnings("serial")
 public final class ChunkedCons extends ASeq implements IChunkedSeq, IReduceInit {
+    private static final long serialVersionUID = 1L;
     private final IChunk chunk;
     private final ISeq _more;
 

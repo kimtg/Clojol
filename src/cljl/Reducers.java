@@ -198,7 +198,9 @@ public final class Reducers {
         return ForkJoinPool.commonPool().invoke(new LongRangeBoxedTask(start, step, count, grain, cf, rf));
     }
 
+    @SuppressWarnings("serial")
     private static final class LongRangePrimTask extends RecursiveTask<Long> {
+        private static final long serialVersionUID = 1L;
         final long start;
         final long step;
         final int count;
@@ -240,7 +242,9 @@ public final class Reducers {
         }
     }
 
+    @SuppressWarnings("serial")
     private static final class LongRangeBoxedTask extends RecursiveTask<Object> {
+        private static final long serialVersionUID = 1L;
         final long start;
         final long step;
         final int count;
@@ -352,7 +356,9 @@ public final class Reducers {
         return acc;
     }
 
+    @SuppressWarnings("serial")
     private static final class VectorPrimTask extends RecursiveTask<Object> {
+        private static final long serialVersionUID = 1L;
         final PersistentVector pv;
         final int start, end, grain;
         final long initVal;
@@ -381,7 +387,9 @@ public final class Reducers {
         }
     }
 
+    @SuppressWarnings("serial")
     private static final class VectorBoxedTask extends RecursiveTask<Object> {
+        private static final long serialVersionUID = 1L;
         final PersistentVector pv;
         final int start, end, grain;
         final Fn cf, rf;

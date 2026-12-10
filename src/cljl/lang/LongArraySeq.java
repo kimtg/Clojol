@@ -7,6 +7,7 @@ import cljl.Fn;
  * Avoids eager Long.valueOf re-boxing while providing O(1) count, chunked seq, and unboxed IReduceInit.
  */
 public final class LongArraySeq extends ASeq implements IChunkedSeq, Counted, IReduce {
+    private static final long serialVersionUID = 1L;
     private static final int CHUNK_SIZE = 32;
 
     public final long[] array;

@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * 32-way Hash Array Mapped Trie (HAMT) persistent map with MapEntry and TransientHashMap.
  */
+@SuppressWarnings("serial")
 public final class PersistentHashMap extends clojure.lang.PersistentHashMap
         implements IPersistentMap, IObj, IEditableCollection, IHashEq, IKVReduce,
         Map<Object, Object>, Iterable<Map.Entry<Object, Object>>, java.io.Serializable {
@@ -876,6 +877,7 @@ public final class PersistentHashMap extends clojure.lang.PersistentHashMap
     }
 
     static final class ArrayNodeSeq extends ASeq {
+        private static final long serialVersionUID = 1L;
         final INode[] nodes;
         final int i;
         final ISeq s;
@@ -1069,6 +1071,7 @@ public final class PersistentHashMap extends clojure.lang.PersistentHashMap
     }
 
     public static final class NodeSeq extends ASeq {
+        private static final long serialVersionUID = 1L;
         final Object[] array;
         final int i;
         final ISeq s;
@@ -1245,7 +1248,7 @@ public final class PersistentHashMap extends clojure.lang.PersistentHashMap
         @Override public boolean contains(Object o) { return RT.equiv(key, o) || RT.equiv(val, o); }
         @Override public Iterator<Object> iterator() { return Arrays.asList(key, val).iterator(); }
         @Override public Object[] toArray() { return new Object[]{key, val}; }
-        @Override @SuppressWarnings("unchecked") public <T> T[] toArray(T[] a) { return (T[]) Arrays.asList(key, val).toArray(a); }
+        @Override public <T> T[] toArray(T[] a) { return Arrays.asList(key, val).toArray(a); }
         @Override public Object get(int index) { return nth(index); }
         @Override public int indexOf(Object o) { return RT.equiv(key, o) ? 0 : (RT.equiv(val, o) ? 1 : -1); }
         @Override public int lastIndexOf(Object o) { return RT.equiv(val, o) ? 1 : (RT.equiv(key, o) ? 0 : -1); }

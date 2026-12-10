@@ -655,7 +655,7 @@ public final class Compiler {
                             itemName = RT.name(item);
                         }
                         Symbol localSym = Symbol.intern(itemName);
-                        if (itemMeta != null) localSym = (Symbol) localSym.withMeta(itemMeta);
+                        if (itemMeta != null) localSym = localSym.withMeta(itemMeta);
                         Keyword lookupKw = Keyword.intern(itemNs, itemName);
                         boolean hasDef = hasOrDefault(orMap, localSym);
                         Object defaultExpr = hasDef ? getOrDefault(orMap, localSym) : null;
@@ -669,7 +669,7 @@ public final class Compiler {
                         String itemName = (item instanceof Symbol sy) ? sy.name : RT.name(item);
                         String lookupStr = itemNs != null ? (itemNs + "/" + itemName) : itemName;
                         Symbol localSym = Symbol.intern(itemName);
-                        if (item instanceof Symbol sy && sy.meta() != null) localSym = (Symbol) localSym.withMeta(sy.meta());
+                        if (item instanceof Symbol sy && sy.meta() != null) localSym = localSym.withMeta(sy.meta());
                         boolean hasDef = hasOrDefault(orMap, localSym);
                         Object defaultExpr = hasDef ? getOrDefault(orMap, localSym) : null;
                         out.add(localSym);
@@ -680,7 +680,7 @@ public final class Compiler {
                         Symbol sym = (Symbol) syms.first();
                         String lookupNs = sym.ns != null ? sym.ns : defaultNs;
                         Symbol localSym = Symbol.intern(sym.name);
-                        if (sym.meta() != null) localSym = (Symbol) localSym.withMeta(sym.meta());
+                        if (sym.meta() != null) localSym = localSym.withMeta(sym.meta());
                         Symbol lookupSym = Symbol.intern(lookupNs, sym.name);
                         boolean hasDef = hasOrDefault(orMap, localSym);
                         Object defaultExpr = hasDef ? getOrDefault(orMap, localSym) : null;
@@ -3815,6 +3815,7 @@ public final class Compiler {
         }
     }
 
+    @SuppressWarnings("serial")
     public static final class CompiledFn extends Fn implements clojure.lang.Fn, IObj, java.io.Serializable {
         private static final long serialVersionUID = 1L;
         private static final int JIT_THRESHOLD = 16;

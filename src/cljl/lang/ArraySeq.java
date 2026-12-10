@@ -6,7 +6,9 @@ import cljl.Fn;
  * O(1) array-backed persistent sequence implementing IChunkedSeq, Counted, and IReduceInit.
  * Used by sort and array seqs to avoid allocating N PersistentList nodes.
  */
+@SuppressWarnings("serial")
 public final class ArraySeq extends ASeq implements IChunkedSeq, Counted, IReduceInit {
+    private static final long serialVersionUID = 1L;
     private static final int CHUNK_SIZE = 32;
     public final Object[] array;
     public final int i;

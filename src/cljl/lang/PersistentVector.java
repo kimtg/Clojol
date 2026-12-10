@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * 32-way bit-partitioned persistent vector trie with tail buffer optimization
  * and TransientVector support for O(1) amortized batch construction.
  */
+@SuppressWarnings("serial")
 public final class PersistentVector extends clojure.lang.PersistentVector
         implements IPersistentVector, IObj, IEditableCollection, IReduce, IKVReduce, IHashEq,
         List<Object>, RandomAccess, Comparable<Object>, java.io.Serializable {
@@ -575,6 +576,7 @@ public final class PersistentVector extends clojure.lang.PersistentVector
     }
 
     public static final class VecSeq extends ASeq implements IChunkedSeq, Counted, IReduceInit {
+        private static final long serialVersionUID = 1L;
         private final PersistentVector v;
         private final int i;
         private final int end;
@@ -638,6 +640,7 @@ public final class PersistentVector extends clojure.lang.PersistentVector
     }
 
     public static final class RVecSeq extends ASeq implements Counted, IReduceInit {
+        private static final long serialVersionUID = 1L;
         public final PersistentVector v;
         public final int i;
         public final int start;

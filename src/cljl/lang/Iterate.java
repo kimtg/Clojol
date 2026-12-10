@@ -5,6 +5,7 @@ import cljl.Fn;
 /**
  * Lazy infinite Iterate sequence (clojure.lang.Iterate) implementing IReduce, IDrop, and IPending.
  */
+@SuppressWarnings("serial")
 public final class Iterate extends ASeq implements IReduce, IDrop, IPending {
     private static final long serialVersionUID = 1L;
     private static final Object UNREALIZED_SEED = new Object();

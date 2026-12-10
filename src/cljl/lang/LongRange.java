@@ -9,6 +9,7 @@ import java.math.BigInteger;
  * High-performance finite integer range implementing IChunkedSeq, Counted, and IReduceInit.
  * Avoids per-element LazySeq/Cons allocation during reduce, transduce, into, and chunked pipelines.
  */
+@SuppressWarnings("serial")
 public final class LongRange extends ASeq implements IChunkedSeq, Counted, IReduce, IDrop {
     private static final long serialVersionUID = 1L;
     public static final int CHUNK_SIZE = 32;

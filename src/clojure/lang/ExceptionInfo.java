@@ -7,6 +7,7 @@ import java.io.ObjectInputStream;
 /**
  * Real clojure.lang.ExceptionInfo runtime class carrying an IPersistentMap payload.
  */
+@SuppressWarnings("serial")
 public class ExceptionInfo extends RuntimeException implements IExceptionInfo {
     private static final long serialVersionUID = -1073473305916521986L;
     public final IPersistentMap data;

@@ -7,6 +7,7 @@ import cljl.RT;
  * Thunk-backed memoized lazy sequence.
  * Unwraps nested LazySeq instances iteratively to prevent stack overflow on deep lazy chains.
  */
+@SuppressWarnings("serial")
 public class LazySeq extends clojure.lang.LazySeq implements IReduceInit, IPending {
     private static final long serialVersionUID = 1L;
     private transient volatile Fn fn;

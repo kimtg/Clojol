@@ -576,7 +576,7 @@ public final class Interop {
     @SuppressWarnings("unchecked")
     private static <T> CacheEntry<T>[] appendEntry(CacheEntry<T>[] existing, CacheEntry<T> added) {
         if (existing == null || existing.length == 0) {
-            return new CacheEntry[]{added};
+            return (CacheEntry<T>[]) new CacheEntry<?>[]{added};
         }
         if (existing.length >= 16) {
             CacheEntry<T>[] next = existing.clone();
@@ -1091,7 +1091,7 @@ public final class Interop {
             final Method resolved = best;
             final Class<?>[] sig = captureArgTypes(args);
             @SuppressWarnings("unchecked")
-            final CacheEntry<Method>[] holder = new CacheEntry[1];
+            final CacheEntry<Method>[] holder = (CacheEntry<Method>[]) new CacheEntry<?>[1];
             map.compute(name, (k, existing) -> {
                 CacheEntry<Method> found = lookupEntry(existing, args);
                 if (found != null) {

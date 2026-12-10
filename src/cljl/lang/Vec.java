@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Primitive-array-backed persistent vector (Vec, VecNode, VecSeq) for ->Vec / ->VecNode / ->VecSeq.
  */
+@SuppressWarnings("serial")
 public final class Vec extends clojure.lang.APersistentVector
         implements IPersistentVector, IObj, IHashEq, List<Object>, RandomAccess, Comparable<Object>, java.io.Serializable {
     private static final long serialVersionUID = 1L;
@@ -26,6 +27,7 @@ public final class Vec extends clojure.lang.APersistentVector
     }
 
     public static final class VecSeq extends ASeq implements IChunkedSeq, Counted {
+        private static final long serialVersionUID = 1L;
         public final Object am;
         public final Vec vec;
         public final VecNode anode;

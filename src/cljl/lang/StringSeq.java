@@ -3,7 +3,9 @@ package cljl.lang;
 /**
  * Lazy, O(1)-slice sequential view over a {@link CharSequence} (String, StringBuilder, etc.).
  */
+@SuppressWarnings("serial")
 public final class StringSeq extends ASeq implements Counted {
+    private static final long serialVersionUID = 1L;
 
     public final CharSequence s;
     public final int i;

@@ -8,6 +8,7 @@ import clojure.lang.BigInt;
  * General numeric Range supporting Double, Ratio, BigInt, BigDecimal, and Long steps
  * (clojure.lang.Range), implementing IChunkedSeq, IReduce, IReduceInit, and IDrop.
  */
+@SuppressWarnings("serial")
 public final class Range extends ASeq implements IChunkedSeq, IReduce, IDrop {
     private static final long serialVersionUID = 1L;
     private static final int CHUNK_SIZE = 32;
