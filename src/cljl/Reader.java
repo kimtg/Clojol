@@ -39,6 +39,7 @@ public final class Reader {
     private static final Keyword COLUMN_KW = Keyword.intern("column");
     private static final Keyword END_LINE_KW = Keyword.intern("end-line");
     private static final Keyword END_COLUMN_KW = Keyword.intern("end-column");
+    private static final Keyword UNKNOWN_KW = Keyword.intern("unknown");
 
     /** Clojure 1.12 LispReader.Resolver interface for *reader-resolver*. */
     public interface Resolver extends clojure.lang.LispReader.Resolver {
@@ -326,6 +327,7 @@ public final class Reader {
     }
 
     public PersistentVector readFormWithString(boolean eofIsError, Object eofValue) {
+        checkReadEvalKnown();
         skipWhitespaceAndComments();
         if (peek() == -1) {
             if (eofIsError) throw readerError("EOF while reading");
@@ -419,7 +421,16 @@ public final class Reader {
         }
     }
 
+    private void checkReadEvalKnown() {
+        if (!ednMode && suppressReadDepth == 0 && !RT.truthy(RT.SUPPRESS_READ.get())) {
+            if (UNKNOWN_KW.equals(RT.READ_EVAL.get())) {
+                throw new IllegalStateException("Reading disallowed - *read-eval* bound to :unknown");
+            }
+        }
+    }
+
     public Object readForm(boolean eofIsError, Object eofValue) {
+        checkReadEvalKnown();
         while (true) {
             Object v = readNext(eofIsError, eofValue);
             if (v != DISCARD) return v;
@@ -759,7 +770,11 @@ public final class Reader {
             readForm(true, null);
             return null;
         }
-        if (!RT.truthy(RT.READ_EVAL.get())) {
+        Object re = RT.READ_EVAL.get();
+        if (!Boolean.TRUE.equals(re)) {
+            if (UNKNOWN_KW.equals(re)) {
+                throw new IllegalStateException("Reading disallowed - *read-eval* bound to :unknown");
+            }
             throw readerError("EvalReader not allowed when *read-eval* is false.");
         }
         Object form = readForm(true, null);
@@ -806,6 +821,13 @@ public final class Reader {
         }
         // Record/type constructor literals: #pkg.Record{:a 1} and #pkg.Record[1 2]
         if (tag.ns == null && tag.name.indexOf('.') >= 0) {
+            Object re = RT.READ_EVAL.get();
+            if (!Boolean.TRUE.equals(re)) {
+                if (UNKNOWN_KW.equals(re)) {
+                    throw new IllegalStateException("Reading disallowed - *read-eval* bound to :unknown");
+                }
+                throw readerError("Record construction syntax on reading is not allowed when *read-eval* is false.");
+            }
             Class<?> cls = Interop.resolveClass(RT.currentNS(), tag.name);
             if (cls != null) {
                 if (form instanceof IPersistentMap m) {
