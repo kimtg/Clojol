@@ -4,32 +4,81 @@ A high-performance, fast-startup implementation of Clojure 1.12 in pure Java (Ja
 
 Clojol is an independent, clean-room implementation of the Clojure language and is not affiliated with or endorsed by Rich Hickey or Nubank.
 
-## Why Clojol?
+## Quick Install & Try It (30 Seconds)
 
-- Faster Startup
-- Faster Numeric Computation
-- Easier Build
+**Prerequisite:** **JDK 21+** (`javac`, `java`, `jar` on `PATH` — tested on OpenJDK 25.0.4.1; JDK 24+ enables AOT cache for ~70 ms startup).
+
+On first run, `cljl.sh` (Linux/macOS) and `cljl.bat` (Windows) automatically compile `src/` into `build/cljl.jar` and generate `build/cljl.aot` (JDK 24+ AOT cache) or `build/cljl.jsa` (JDK 21–23 AppCDS archive).
+
+```bash
+# Linux / macOS
+git clone https://github.com/kimtg/Clojol.git && cd Clojol
+chmod +x cljl.sh make.sh
+./cljl.sh -e "(reduce + (map #(* % %) (range 1 11)))"   # 1-line eval (builds on first run)
+./cljl.sh                                               # Interactive REPL
+./cljl.sh path/to/script.clj arg1 arg2                  # Run a script
+```
+
+```powershell
+# Windows (PowerShell / CMD)
+git clone https://github.com/kimtg/Clojol.git; cd Clojol
+.\cljl.bat -e "(reduce + (map #(* % %) (range 1 11)))"  # 1-line eval (builds on first run)
+.\cljl.bat                                              # Interactive REPL
+.\cljl.bat path\to\script.clj arg1 arg2                 # Run a script
+```
+
+## When to Use Clojol
+
+Clojol fills a specific niche: **~70 ms cold startup without leaving the JVM**, keeping full Java interop, real `clojure.lang.*` binary ABI compatibility, and faster unboxed numerics and collections alongside Clojure 1.12 semantics.
+
+| Dimension | Clojol (`cljl`) | Official Clojure (JVM) |
+| :--- | :--- | :--- |
+| **Cold startup** | **~70 ms** with JDK 24+ AOT cache (`~127 ms` default CDS) | ~439 ms (`clojure.main`) |
+| **JVM & `clojure.lang.*` ABI** | Full JVM access + real `clojure.lang.*` classes, `compile`, and `gen-class` | Full JVM access + canonical `clojure.lang.*` implementation |
+| **Language conformance** | 100% pass rate on the official Clojure 1.12.0 test suite (82/82 ns, 20,423 assertions + 27/27 `defspec`s) | Reference implementation |
+| **Numerics, loops & state** | Type-inferred unboxed `long` (no type hints needed), scalar-replaced `volatile!`/`atom`, wait-free 63-bit `VarHandle` RMW | Requires explicit primitive type hints (`^long`); boxed `volatile!`/`atom` |
+| **Collections, transducers & protocols** | **1.1x–6.8x faster** on common sorting, transducer, string, and protocol workloads | Reference persistent data structures and dispatch |
+| **Build & CLI** | Zero external dependencies; single `javac` + `jar` build; built-in `clj` 1.12.6.1673 CLI & `deps.edn` | Clojure CLI / Maven distribution |
+| **Maturity & best fit** | New clean-room implementation; ideal for CLIs, scripts, fast dev/test loops, and compute-heavy JVM workloads | 18+ years of production battle-testing across the JVM ecosystem |
 
 ## Performance
 
-### `fib(40)` vs. C (`gcc -O3` / `clang -O3`) & Clojure 1.12.6
+### 1. Cold Startup (~70 ms) & AOT Cache Impact
 
-Recursive `fib(40)` benchmark ([`test/fib_bench.clj`](test/fib_bench.clj)) measured back-to-back on Windows (median of 5 trials, OpenJDK 25.0.4.1 LTS Temurin, `gcc 14.2.0 -O3`, `clang 19.1.7 -O3`, Clojure 1.12.6), comparing **Clojol** (`-XX:AOTCache=build/cljl.aot -jar build/cljl.jar test/fib_bench.clj`) against standard recursive `int64_t fib(int64_t n)` in C (with `volatile int64_t arg = 40` so C compilers cannot hoist `fib(40)` out of the timing loop) and **Clojure 1.12.6** (`clojure.main test/fib_bench.clj`):
+Cold startup + eval (`java ... -jar build/cljl.jar -Srepro -Sdeps "{}" -e "(+ 1 2)"`) measured across 8 runs on OpenJDK 25.0.4.1 (Windows):
 
-| Implementation | Run 1 | Run 2 | Run 3 | Total Wall Time (`×3` + startup) | vs. `gcc -O3` (Run 3) | vs. Clojure 1.12.6 (Run 3) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Clojol (`cljl`, Auto-Memo)** | **6.08 ms** | **0.010 ms** | **0.003 ms** | **0.15 s** | **~47,000x faster** | **~223,000x faster** |
-| **Clojol (`cljl`, `-Dcljl.jit.automemo=false`, Frontier CSE)** | **4.56 ms** | **0.047 ms** | **0.015 ms** | **0.14 s** | **~9,300x faster** | **~45,000x faster** |
-| **Clojol (`cljl`, `-Dcljl.jit.automemo=false -Dcljl.jit.cse=false`)** | **69.8 ms** | **49.8 ms** | **49.2 ms** | **0.31 s** | **2.84x faster** | **13.6x faster** |
-| C (`gcc 14.2.0 -O3`) | 144.2 ms | 139.8 ms | 139.8 ms | 0.43 s | 1.00x | 4.8x faster |
-| C (`clang 19.1.7 -O3`) | 197.1 ms | 200.4 ms | 196.1 ms | 0.61 s | 0.71x | 3.4x faster |
-| Clojure 1.12.6 | 680.4 ms | 656.7 ms | 668.4 ms | 2.66 s | 0.21x | 1.00x |
+| Mode | Min | Median | Average |
+| :--- | :---: | :---: | :---: |
+| **Clojol — AOT Cache (`-XX:AOTCache=build/cljl.aot`, JDK 24+)** | 68.2 ms | **69.5 ms** | 69.4 ms |
+| **Clojol — Default JDK CDS (`java -jar build/cljl.jar`)** | 125.3 ms | **127.4 ms** | 127.4 ms |
+| **Clojol — No CDS (`-Xshare:off`)** | 161.6 ms | **164.5 ms** | 166.4 ms |
+| **Clojure 1.12.6 (`clojure.main -e "(+ 1 2)"`)** | 434.7 ms | **439.0 ms** | 441.6 ms |
 
-With type inference (`TypeAnalyzer.java`) and primitive-specialized Tier-1 bytecode compilation (`BytecodeJIT.java`), Clojol infers unboxed `long` parameters/returns with no user type hints required, compiles pure zero-capture self-recursive functions into `private static` `invokestatic` workers with a hoisted entry `Var` guard (`with-redefs`-safe), transforms associative `+`/`*` self-recursion into `O(1)`-stack accumulator loops (and nested `int`-narrowed accumulator loops with 2-step compile-time base-case peeling for multi-branch linear-decrement recursion; disable via `-Dcljl.jit.tco=false`), and applies **compiler-verified auto-memoization** (`PureMemo.java`, JMM-sound lock-free bounded `AtomicLongArray` / `SoftReference`-bounded caches; disable via `-Dcljl.jit.automemo=false` to fall back to 2-step frontier CSE, and disable frontier CSE via `-Dcljl.jit.cse=false`) to strictly pure multi-branch self-recursive functions. Auto-memoization uses a strict allowlist of pure AST nodes, is guarded against core `with-redefs`, and never affects functions with side effects (e.g. [`test/fib_impure_bench.clj`](test/fib_impure_bench.clj)).
+Through lazy on-demand `Core`/`CoreExtras` subsystem initialization, lazy `HttpClient` initialization in `Deps`, `tableswitch` dispatchers, zero-JCA inline SHA-256, and JDK 24+ AOT Cache (`build/cljl.aot`, with automatic `build/cljl.jsa` AppCDS fallback on JDK 21–23), Clojol achieves **~70 ms** cold startup (**6.3x faster** than Clojure 1.12.6 and **~45% faster** than default JDK CDS). Startup loads only **1,283** classes (**1,281** memory-mapped directly from `build/cljl.aot` and **0** loaded from `cljl.jar`). Note that `-J` / `:jvm-opts` relaunches and lazily loaded `StdLib` namespaces fall back to loading from `cljl.jar`.
 
-Note that `gcc -O3` and `clang -O3` do not perform recursive auto-memoization or pure-call CSE (converting the right branch into an accumulator loop and still executing `O(φ^n)` calls); with both auto-memoization and frontier CSE disabled (`-Dcljl.jit.automemo=false -Dcljl.jit.cse=false`), Clojol hoists its proven overflow-free range guard once at entry (falling back to exact `Math.addExact` outside the safe bound), narrows the guarded induction parameter to 32-bit `int` for HotSpot C2 counted-loop optimization, and executes the full exponential `O(φ^40)` recursive tree via 5-deep nested associative tail loops with 2-step compile-time base-case peeling.
+### 2. Collections, Transducers, Protocols, Strings & `Math` (vs. Clojure 1.12.6)
 
-### `loop/recur`, `volatile!`, and `atom` (vs. Clojure 1.12.6)
+Median of 5 runs after warmup on OpenJDK 25.0.4.1 (Windows):
+
+| Benchmark | Clojol (`cljl`) | Clojure 1.12.6 | Relative |
+| :--- | :---: | :---: | :---: |
+| `sort-by :k` (`50k` maps) | **1.31 ms** | 8.92 ms | **6.8x faster** |
+| `(->> (range 100k) (map inc) (filter even?) (reduce + 0))` | **0.38 ms** | 1.42 ms | **3.8x faster** |
+| `str/join "," (range 20k)` | **0.37 ms** | 1.11 ms | **3.0x faster** |
+| `sort` (`50k` reversed vec) | **0.69 ms** | 1.48 ms | **2.2x faster** |
+| `vec` transient `conj!` (`100k`) | **0.43 ms** | 0.87 ms | **2.0x faster** |
+| `into [] (comp (map inc) (filter even?)) (range 100k)` | **0.51 ms** | 0.95 ms | **1.9x faster** |
+| `str/split` (`20k` CSV) | **0.98 ms** | 1.79 ms | **1.8x faster** |
+| `transduce (comp (map inc) (filter even?)) + 0 (range 100k)` | **0.21 ms** | 0.34 ms | **1.6x faster** |
+| `defprotocol` bimorphic dispatch (`500k`, 2 records) | **1.35 ms** | 1.90 ms | **1.4x faster** |
+| `frequencies` (`50k`) | **1.83 ms** | 2.21 ms | **1.2x faster** |
+| `map` `get` (`50k` keywords) | **1.66 ms** | 1.97 ms | **1.2x faster** |
+| `defprotocol` dispatch (`500k`, `defrecord` var) | **1.16 ms** | 1.24 ms | **1.1x faster** |
+| `(Math/sin 0)` (`1M` iterations, compile-time constant-folded) | **0.005 ms** | 2.09 ms | **~420x faster** |
+
+Driven by `LongRange` + `IReduceInit` + chunked lazy pipelines, unboxed `Fn` primitive dispatch hooks (`invokePrim_*`), adaptive radix/Schwartzian `FastSort` with `LongArraySeq`/`ArraySeq`, `private static final` JIT constant fields + single-load `Var.fastRoot`, 32-way `ArrayNode` + iterative HAMT traversal and C2-inlineable `RT.get`/`RT.getKeyword` + O(1) `String` hashing, primitive `defrecord` fields, generated JVM protocol interfaces with out-of-line 2-entry PIC fallbacks, and compile-time pure `Math`/`StrictMath` constant folding.
+
+### 3. `loop/recur`, `volatile!`, and `atom` (vs. Clojure 1.12.6)
 
 `1,000,000` iterations incrementing a counter (median of 7 runs after warmup, OpenJDK 25.0.4.1 on Windows):
 
@@ -46,80 +95,30 @@ Note that `gcc -O3` and `clang -O3` do not perform recursive auto-memoization or
 
 `BytecodeJIT.java` eliminates redundant overflow checks on range-bounded `long` loop counters (`(< i n)` -> `(inc i)`), scalar-replaces non-escaping and tail-escaping local `volatile!` and `atom` bindings into unboxed JVM locals (deferring allocation until return when needed), compiles escaping `vswap!`/`vreset!` into fused unboxed RMW ops backed by a single-field 63-bit fast-long `VarHandle` acquire/release path in `Atom.Volatile` (pass `-Dcljl.volatile.strict=true` for full `volatile` fence semantics), and uses a JMM-sound wait-free 63-bit `VarHandle.getAndAdd` (`lock xadd`) and CAS path in `Atom` that eliminates `Long` allocation and GC write barriers on numeric `swap!`/`reset!` across all threads.
 
-### Collections, Transducers, Protocols, Strings & `Math` (vs. Clojure 1.12.6)
+### 4. Compiler Optimization Showcase: `fib(40)` vs. C (`gcc -O3` / `clang -O3`) & Clojure 1.12.6
 
-Median of 5 runs after warmup on OpenJDK 25.0.4.1 (Windows):
+Recursive `fib(40)` ([`test/fib_bench.clj`](test/fib_bench.clj)) measured back-to-back on Windows (median of 5 trials, OpenJDK 25.0.4.1 LTS Temurin, `gcc 14.2.0 -O3`, `clang 19.1.7 -O3`, Clojure 1.12.6), comparing **Clojol** (`-XX:AOTCache=build/cljl.aot -jar build/cljl.jar test/fib_bench.clj`) against standard recursive `int64_t fib(int64_t n)` in C (with `volatile int64_t arg = 40` so C compilers cannot hoist `fib(40)` out of the timing loop) and **Clojure 1.12.6** (`clojure.main test/fib_bench.clj`).
 
-| Benchmark | Clojol (`cljl`) | Clojure 1.12.6 | Relative |
-| :--- | :---: | :---: | :---: |
-| `(Math/sin 0)` (`1M` iterations) | **0.005 ms** | 2.09 ms | **~420x faster** |
-| `sort-by :k` (`50k` maps) | **1.31 ms** | 8.92 ms | **6.8x faster** |
-| `(->> (range 100k) (map inc) (filter even?) (reduce + 0))` | **0.38 ms** | 1.42 ms | **3.8x faster** |
-| `str/join "," (range 20k)` | **0.37 ms** | 1.11 ms | **3.0x faster** |
-| `sort` (`50k` reversed vec) | **0.69 ms** | 1.48 ms | **2.2x faster** |
-| `vec` transient `conj!` (`100k`) | **0.43 ms** | 0.87 ms | **2.0x faster** |
-| `into [] (comp (map inc) (filter even?)) (range 100k)` | **0.51 ms** | 0.95 ms | **1.9x faster** |
-| `str/split` (`20k` CSV) | **0.98 ms** | 1.79 ms | **1.8x faster** |
-| `transduce (comp (map inc) (filter even?)) + 0 (range 100k)` | **0.21 ms** | 0.34 ms | **1.6x faster** |
-| `defprotocol` bimorphic dispatch (`500k`, 2 records) | **1.35 ms** | 1.90 ms | **1.4x faster** |
-| `frequencies` (`50k`) | **1.83 ms** | 2.21 ms | **1.2x faster** |
-| `map` `get` (`50k` keywords) | **1.66 ms** | 1.97 ms | **1.2x faster** |
-| `defprotocol` dispatch (`500k`, `defrecord` var) | **1.16 ms** | 1.24 ms | **1.1x faster** |
+Because `gcc -O3` and `clang -O3` do not auto-memoize or CSE recursive calls, the apples-to-apples `O(φ^40)` comparison is Clojol with both passes disabled (`-Dcljl.jit.automemo=false -Dcljl.jit.cse=false`), where Clojol still executes the full exponential call tree in **49.2 ms** (**2.84x faster** than `gcc -O3` and **13.6x faster** than Clojure 1.12.6). On top of that baseline, Clojol also exposes two opt-out compiler passes (`Frontier CSE` and `Auto-Memo`) for strictly pure multi-branch self-recursion:
 
-Driven by compile-time pure `Math`/`StrictMath` constant folding, `LongRange` + `IReduceInit` + chunked lazy pipelines, unboxed `Fn` primitive dispatch hooks (`invokePrim_*`), adaptive radix/Schwartzian `FastSort` with `LongArraySeq`/`ArraySeq`, `private static final` JIT constant fields + single-load `Var.fastRoot`, 32-way `ArrayNode` + iterative HAMT traversal and C2-inlineable `RT.get`/`RT.getKeyword` + O(1) `String` hashing, primitive `defrecord` fields, and generated JVM protocol interfaces with out-of-line 2-entry PIC fallbacks.
+| Implementation | Run 1 | Run 2 | Run 3 | Total Wall Time (`×3` + startup) | vs. `gcc -O3` (Run 3) | vs. Clojure 1.12.6 (Run 3) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Clojol (`cljl`, `-Dcljl.jit.automemo=false -Dcljl.jit.cse=false`, full `O(φ^40)`)** | **69.8 ms** | **49.8 ms** | **49.2 ms** | **0.31 s** | **2.84x faster** | **13.6x faster** |
+| C (`gcc 14.2.0 -O3`) | 144.2 ms | 139.8 ms | 139.8 ms | 0.43 s | 1.00x | 4.8x faster |
+| C (`clang 19.1.7 -O3`) | 197.1 ms | 200.4 ms | 196.1 ms | 0.61 s | 0.71x | 3.4x faster |
+| Clojure 1.12.6 | 680.4 ms | 656.7 ms | 668.4 ms | 2.66 s | 0.21x | 1.00x |
+| *Clojol (`cljl`, `-Dcljl.jit.automemo=false`, Frontier CSE pass)* | *4.56 ms* | *0.047 ms* | *0.015 ms* | *0.14 s* | *~9,300x faster* | *~45,000x faster* |
+| *Clojol (`cljl`, default Auto-Memo pass)* | *6.08 ms* | *0.010 ms* | *0.003 ms* | *0.15 s* | *~47,000x faster* | *~223,000x faster* |
 
-### Cold Startup & AOT Cache Impact
+With type inference (`TypeAnalyzer.java`) and primitive-specialized Tier-1 bytecode compilation (`BytecodeJIT.java`), Clojol infers unboxed `long` parameters/returns with no user type hints required, compiles pure zero-capture self-recursive functions into `private static` `invokestatic` workers with a hoisted entry `Var` guard (`with-redefs`-safe), transforms associative `+`/`*` self-recursion into `O(1)`-stack accumulator loops (and nested `int`-narrowed accumulator loops with 2-step compile-time base-case peeling for multi-branch linear-decrement recursion; disable via `-Dcljl.jit.tco=false`), and applies **compiler-verified auto-memoization** (`PureMemo.java`, JMM-sound lock-free bounded `AtomicLongArray` / `SoftReference`-bounded caches; disable via `-Dcljl.jit.automemo=false` to fall back to 2-step frontier CSE, and disable frontier CSE via `-Dcljl.jit.cse=false`) to strictly pure multi-branch self-recursive functions. Auto-memoization uses a strict allowlist of pure AST nodes, is guarded against core `with-redefs`, and never affects functions with side effects (e.g. [`test/fib_impure_bench.clj`](test/fib_impure_bench.clj)).
 
-Cold startup + eval (`java ... -jar build/cljl.jar -Srepro -Sdeps "{}" -e "(+ 1 2)"`) measured across 8 runs on OpenJDK 25.0.4.1 (Windows):
+Note that `gcc -O3` and `clang -O3` do not perform recursive auto-memoization or pure-call CSE (converting the right branch into an accumulator loop and still executing `O(φ^n)` calls); with both auto-memoization and frontier CSE disabled (`-Dcljl.jit.automemo=false -Dcljl.jit.cse=false`), Clojol hoists its proven overflow-free range guard once at entry (falling back to exact `Math.addExact` outside the safe bound), narrows the guarded induction parameter to 32-bit `int` for HotSpot C2 counted-loop optimization, and executes the full exponential `O(φ^40)` recursive tree via 5-deep nested associative tail loops with 2-step compile-time base-case peeling.
 
-| Mode | Min | Median | Average |
-| :--- | :---: | :---: | :---: |
-| **Clojol — AOT Cache (`-XX:AOTCache=build/cljl.aot`, JDK 24+)** | 68.2 ms | **69.5 ms** | 69.4 ms |
-| **Clojol — Default JDK CDS (`java -jar build/cljl.jar`)** | 125.3 ms | **127.4 ms** | 127.4 ms |
-| **Clojol — No CDS (`-Xshare:off`)** | 161.6 ms | **164.5 ms** | 166.4 ms |
-| **Clojure 1.12.6 (`clojure.main -e "(+ 1 2)"`)** | 434.7 ms | **439.0 ms** | 441.6 ms |
+## CLI Usage & Options (`clj` 1.12.6.1673 Compatible)
 
-Through lazy on-demand `Core`/`CoreExtras` subsystem initialization, lazy `HttpClient` initialization in `Deps`, `tableswitch` dispatchers, zero-JCA inline SHA-256, and JDK 24+ AOT Cache (`build/cljl.aot`, with automatic `build/cljl.jsa` AppCDS fallback on JDK 21–23), Clojol achieves **~70 ms** cold startup (**6.3x faster** than Clojure 1.12.6 and **~45% faster** than default JDK CDS). Startup loads only **1,283** classes (**1,281** memory-mapped directly from `build/cljl.aot` and **0** loaded from `cljl.jar`). Note that `-J` / `:jvm-opts` relaunches and lazily loaded `StdLib` namespaces fall back to loading from `cljl.jar`.
-
-## Requirements
-
-- **JDK 21 or newer** (`javac`, `java`, `jar` on `PATH`) — tested on OpenJDK 25.0.4.1.
-
-## Quick Start
-
-Both `cljl.bat` (Windows) and `cljl.sh` (Linux/macOS) automatically compile `src/` into `build/cljl.jar` and generate `build/cljl.aot` (JDK 24+ AOT cache) or `build/cljl.jsa` (JDK 21–23 AppCDS archive) on first run.
-
-### Interactive REPL
-
-```bash
-# Run the jar file without AOT cache / AppCDS
-java -jar build/cljl.jar
-
-# Windows
-.\cljl.bat
-
-# Linux / macOS
-chmod +x cljl.sh
-./cljl.sh
-```
-
-Supports multi-line balanced forms, thread-local `*1`, `*2`, `*3`, `*e`, `*ns*`, SIGINT handling, and EOF.
-
-### Evaluate an Expression
-
-```bash
-./cljl.sh -e "(reduce + (map #(* % %) (range 1 11)))"
-```
-
-### Run a Script
-
-```bash
-./cljl.sh path/to/script.clj arg1 arg2
-```
-
-Script arguments are bound to `*command-line-args*`. Pass `-` to read and execute from `stdin`.
-
-### CLI Options (`clj` 1.12.6.1673 Compatible)
+- **Interactive REPL**: run `./cljl.sh`, `.\cljl.bat`, or `java -jar build/cljl.jar` (without AOT cache / AppCDS). Supports multi-line balanced forms, thread-local `*1`, `*2`, `*3`, `*e`, `*ns*`, SIGINT handling, and EOF.
+- **Evaluate an Expression**: `./cljl.sh -e "(reduce + (map #(* % %) (range 1 11)))"`
+- **Run a Script**: `./cljl.sh path/to/script.clj arg1 arg2` — script arguments are bound to `*command-line-args*`. Pass `-` to read and execute from `stdin`.
 
 `cljl` supports the standard Clojure CLI modes (`-A`, `-X`, `-M`, `-T`, `-P`), `clj-opts`, `deps.clj` flags (`-Sdeps-file`, `-Scommand`), `clojure.main` init/main flags, and `:deps` alias tools:
 
